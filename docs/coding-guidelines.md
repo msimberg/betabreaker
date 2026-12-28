@@ -1,0 +1,84 @@
+# Coding guidelines
+
+## Architecture decisions
+
+Use the [ADR skill](../.agents/skills/adr-skill/SKILL.md) for significant
+architectural choices with meaningful alternatives. Use its conventions for new
+records rather than writing an unrelated format.
+
+Keep `../docs/architecture.md` aligned with the implemented system. It is a
+description of the current architecture, not a history of proposed designs.
+
+## Software design
+
+For all software work, follow the [A Philosophy of Software Design
+skill](../.agents/skills/a-philosophy-of-software-design/SKILL.md).
+
+## Writing
+
+Use ASD-STE100 (Simplified Technical English) for _all_ permanent writing:
+commit messages, docstrings, documentation, code comments. Specific technical
+terms are allowed when they have specific meaning within the codebase. If there
+is an established, common, term for a concept or similar, use that instead of
+inventing a new meaning within the codebase. Maintain a glossary of terms in
+`../docs/glossary.md` to ensure that the same terms are used for the same
+concepts.
+
+Always ensure that the writing works standalone within the repo i.e. that it is
+not leaking assumed context from an agent session. The writing has to work even
+within a new session or for a human reading the text outside of a session.
+
+When writing longer-form text like documentation or ADRs, ensure that the
+writing progresses logically, starting at a high level moving towards detail. Do
+not use terms, phrases, or context unless it's been introduced earlier in the
+document, or the terms are conventional across the codebase.
+
+Give each section a clear reader-facing purpose and include material that
+serves that purpose. Name the section by what it contains, generically, not with
+a question or a summary of the section.
+
+## Code comments
+
+Prefer no inline comments. Simple and well-designed implementations have a smaller
+need for explanation. Explain contracts, invariants, constraints and reasons
+that the code can't make obvious otherwise. Do not narrate what the next
+statements do.
+
+Do not explain why something was changed in code comments (as opposed to what
+the current state is). That belongs in commit messages (see Commit messages
+section).
+
+Use docstrings at public interfaces where a contract helps the caller. Avoid
+documenting the implementation. Prefer documenting the promised contract. Avoid
+promising a contract if it's not necessary, i.e. err on the side of
+underspecifying the contract.
+
+## Tests
+
+Tests are also code that needs to be maintained. Prefer adding a few tests that
+test the generic behaviour that is required rather than many specific tests for
+each tiny detail. Avoid testing implementation details, prefer testing a
+contract.
+
+Cover meaningful boundary conditions and observed failures when they affect the
+contract, including operational limits and error cases where applicable. Do not
+discard necessary coverage merely to keep the test count small.
+
+## Evidence and measurements
+
+Distinguish sourced facts, design decisions, inferences and unmeasured
+quantities. A plausible explanation is not a measurement. If no measurement is
+available, record that instead of inventing a number or a reason for one.
+
+For a technology, runtime or model claim, use a primary source where possible.
+State the artefact, version, licence and other context that affects the claim.
+Link to the primary source.
+
+## Commit messages
+
+Use Conventional Commits for commit messages. Use the body to explain
+motivation, alternatives, consequences. If historical context needs to be
+explained for the changes, they belong in the commit message, not in code
+comments.
+
+Do not use commit messages for session progress or status reports.
