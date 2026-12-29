@@ -1,0 +1,24 @@
+{
+  "name": "betabreaker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync(new URL('./build/', import.meta.url), { recursive: true, force: true });\"",
+    "build:wasm": "cargo build --package analysis-wasm --release --target wasm32-unknown-unknown --locked --target-dir build/cargo && wasm-bindgen build/cargo/wasm32-unknown-unknown/release/analysis_wasm.wasm --target web --out-dir build/wasm --out-name analysis",
+    "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked --target-dir build/cargo -- -D warnings && cargo test --workspace --locked --target-dir build/cargo",
+    "check:ts": "npm run build:wasm && tsc -p app/tsconfig.json",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "build": "npm run build:wasm && vite build",
+    "test:browser": "npm run build && playwright test --config=playwright.config.mjs",
+    "test:browser:dev": "playwright test --config=playwright.dev.config.mjs",
+    "check": "npm run clean && npm run check:rust && npm run test:unit && npm run check:ts && npm run test:browser && npm run test:browser:dev",
+    "dev": "npm run build:wasm && vite --host 127.0.0.1 --port 5173 --strictPort",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  }
+}

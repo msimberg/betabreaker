@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/analysis", "crates/analysis-wasm"]
+resolver = "3"
+
+[profile.release]
+panic = "abort"
