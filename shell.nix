@@ -18,4 +18,8 @@ pkgs.mkShell {
 
   PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = "${pkgs.chromium}/bin/chromium";
   PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+
+  shellHook = ''
+    export CARGO_HOME="''${CARGO_HOME:-$PWD/build/cargo-home}"
+  '';
 }
