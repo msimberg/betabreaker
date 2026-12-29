@@ -1,4 +1,9 @@
-import { AnalysisClient, OperationRejectedError } from "./analysis-client.ts";
+import {
+  AnalysisClient,
+  ClientClosedError,
+  NotReadyError,
+  OperationRejectedError,
+} from "./analysis-client.ts";
 
 const status = requiredElement<HTMLParagraphElement>("status");
 const session = requiredElement<HTMLParagraphElement>("session");
@@ -10,6 +15,7 @@ let currentSessionId: string | null = null;
 let operationPending = false;
 let terminal = false;
 let hostReady = false;
+let notReadyErrorVisible = false;
 
 export const analysisClient = new AnalysisClient(new Worker(new URL("./worker.ts", import.meta.url), {
   type: "module",
@@ -40,15 +46,31 @@ disposeButton.addEventListener("click", () => {
   });
 });
 
-globalThis.addEventListener("pagehide", () => {
-  analysisClient.close();
+globalThis.addEventListener("pagehide", (event: PageTransitionEvent) => {
+  if (!event.persisted) {
+    analysisClient.close();
+  }
 });
 
 render();
-void analysisClient.start().then(() => {
+void analysisClient.start().then(updateStartupState, updateStartupState);
+function updateStartupState(): void {
+  if (terminal) {
+    return;
+  }
+  if (analysisClient.readiness !== "ready") {
+    showTerminalError("closed", describeError(new ClientClosedError()));
+    return;
+  }
+
   hostReady = true;
+  if (notReadyErrorVisible) {
+    notReadyErrorVisible = false;
+    errorText.textContent = "";
+  }
   render();
-}).catch(() => undefined);
+}
+
 async function runOperation(operation: () => Promise<void>): Promise<void> {
   if (operationPending || terminal) {
     return;
@@ -60,8 +82,22 @@ async function runOperation(operation: () => Promise<void>): Promise<void> {
   try {
     await operation();
   } catch (error) {
+    if (terminal) {
+      return;
+    }
     if (error instanceof OperationRejectedError) {
       errorText.textContent = `${error.code}: ${error.message}`;
+    } else if (error instanceof NotReadyError && analysisClient.readiness === "starting") {
+      notReadyErrorVisible = true;
+      errorText.textContent = describeError(error);
+    } else {
+      if (error instanceof ClientClosedError) {
+        currentSessionId = null;
+      }
+      showTerminalError(
+        error instanceof ClientClosedError ? "closed" : "operation-unavailable",
+        describeError(error),
+      );
     }
   } finally {
     operationPending = false;
@@ -71,10 +107,16 @@ async function runOperation(operation: () => Promise<void>): Promise<void> {
 
 function showTerminalError(state: string, message: string): void {
   terminal = true;
+  hostReady = false;
+  notReadyErrorVisible = false;
   status.dataset.state = state;
   status.textContent = message;
   errorText.textContent = "";
   render();
+}
+
+function describeError(error: unknown): string {
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 }
 
 function render(): void {

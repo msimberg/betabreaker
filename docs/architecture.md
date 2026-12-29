@@ -22,8 +22,18 @@ Before Ready, worker and protocol failures reject the startup promise and call
 the initialization-error callback. After Ready, they reject pending work and
 call the fatal-runtime callback. Expected adapter error codes reject only their
 own operation. Intentional close uses no error callback. Every terminal path
-removes the listeners and terminates the same worker; `pagehide` also closes
-the client.
+removes the listeners and terminates the same worker. A read-only `readiness`
+projection reports current startup, Ready, or closed state. The host checks this
+projection when startup settles, so a late callback cannot restore Ready after
+close or replace an existing terminal error.
+
+A healthy `NotReadyError` remains visible until actual Ready enables the normal
+controls. `ClientClosedError` and other non-adapter operation failures remain
+visible and disable the controls. Adapter rejections, including `worker-error`,
+remain nonfatal. On `pagehide`, the host closes the client only when
+`event.persisted` is false. A document retained for back/forward cache keeps its
+client, worker, Rust owner, startup result, and pending state. A fresh document
+performs ordinary initialization.
 
 `app/src/worker.ts` loads the generated web-target module and its WASM binary.
 It constructs one adapter owner before it sends Ready or accepts requests.

@@ -93,6 +93,13 @@ export class AnalysisClient {
     return this.startupPromise;
   }
 
+  get readiness(): "starting" | "ready" | "closed" {
+    if (this.closed) {
+      return "closed";
+    }
+    return this.ready ? "ready" : "starting";
+  }
+
   createSession(): Promise<string> {
     if (this.closed) {
       return Promise.reject(new ClientClosedError());

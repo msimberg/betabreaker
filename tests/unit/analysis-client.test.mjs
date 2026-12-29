@@ -83,6 +83,7 @@ function assertTerminal(context, phase) {
 
 test("start returns one promise and adds one listener set", async () => {
   const context = harness();
+  assert.equal(context.client.readiness, "starting");
   const startup = context.client.start();
   let resolved = false;
   void startup.then(() => {
@@ -96,6 +97,7 @@ test("start returns one promise and adds one listener set", async () => {
 
   context.worker.respond({ type: "ready" });
   await startup;
+  assert.equal(context.client.readiness, "ready");
   assert.equal(resolved, true);
   assert.strictEqual(context.client.start(), startup);
   assert.equal(context.worker.additions, 3);
@@ -166,6 +168,7 @@ test("close before Ready rejects startup without error callbacks", async () => {
   context.client.close();
   context.client.close();
   await rejection;
+  assert.equal(context.client.readiness, "closed");
   assert.strictEqual(context.client.start(), startup);
   await assert.rejects(startup, ClientClosedError);
   assert.equal(context.worker.terminations, 1);
@@ -219,6 +222,7 @@ test("expected rejection is nonfatal and later requests still work", async () =>
     return true;
   });
   assert.equal(context.worker.terminations, 0);
+  assert.equal(context.client.readiness, "ready");
   assert.deepEqual(context.initializationErrors, []);
   assert.deepEqual(context.fatalErrors, []);
 
