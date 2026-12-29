@@ -13,6 +13,7 @@ The evidence commands are:
 npm ls --all
 cargo metadata --locked
 nix-shell --run 'rustc --version --verbose'
+nix-shell --run 'cargo --version --verbose'
 nix-shell --run 'find "$(rustc --print target-libdir --target wasm32-unknown-unknown)" -maxdepth 1 -type f -print'
 find build/wasm build/web -type f -print
 strings build/wasm/analysis_bg.wasm
@@ -87,7 +88,7 @@ npm package is imported by browser source or copied into production output.
 | `typescript`, `@typescript/typescript-linux-x64` 7.1.2 | npm packages; <https://github.com/microsoft/TypeScript>, package commit `715a8bf8d11b6ffac48be74167ea8caefa09e7a7` | Package metadata, `LICENSE`, and `NOTICE.txt`: Apache-2.0 with third-party notices | Strict no-emit TypeScript checking |
 | `vite` 7.3.8 | npm package; <https://github.com/vitejs/vite> | Package metadata and `LICENSE.md`: MIT | Development, production build, and preview servers |
 | `esbuild`, `@esbuild/linux-x64` 0.28.1 | npm packages; <https://github.com/evanw/esbuild> | Package metadata and `LICENSE.md`: MIT | Vite transformation. The override selects the patched release in Vite's supported range. |
-| `rollup`, `@rollup/rollup-linux-x64-gnu` 4.71.1 | npm packages; <https://github.com/rollup/rollup> | Package metadata and `LICENSE.md`: MIT | Vite bundling and native binding |
+| `rollup`, `@rollup/rollup-linux-x64-gnu` 4.71.1 | npm packages; <https://github.com/rollup/rollup> | Package metadata and `LICENSE.md`: MIT for core; the notice also lists bundled 0BSD, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-3-Clause, BSL-1.0, ISC, MIT, Unicode-3.0, Unlicense, and Zlib code | Vite bundling and native binding |
 | `@types/estree` 1.0.11 | npm package; <https://github.com/DefinitelyTyped/DefinitelyTyped> | Package metadata: MIT | Build-time ESTree declarations |
 | `fdir` 6.5.0, `picomatch` 4.0.7, `tinyglobby` 0.2.17 | npm packages linked from `package-lock.json` | Package `LICENSE` files: MIT | File discovery |
 | `postcss` 8.5.35, `nanoid` 3.3.20, `source-map-js` 1.3.0 | npm packages linked from `package-lock.json` | Package `LICENSE` files: MIT for PostCSS and nanoid; BSD-3-Clause for source-map-js | CSS and source-map support available to Vite |
@@ -107,7 +108,9 @@ and verified tree hash. Package provenance is
 
 | Tool and exact version | Upstream provenance and licence | Role |
 | --- | --- | --- |
-| rustc, Cargo, rustfmt, Clippy 1.99.1, commit `58cf8f9c35b355199727627d07ae34a4e2846d67` | Rust source at that commit; MIT OR Apache-2.0 | Compile, format, lint, and test. Rustc is not itself delivered. |
+| rustc 1.99.1, commit `58cf8f9c35b355199727627d07ae34a4e2846d67` | Rust source at that commit; MIT OR Apache-2.0 | Compile and target WASM. Rustc is not itself delivered. |
+| Cargo 1.99.0, commit `5f94df4789f005f9a352888e8355ffc645b7ed0e` | Cargo source at that commit; MIT OR Apache-2.0 | Resolve locked packages and execute builds and tests |
+| rustfmt 1.10.0 and Clippy 0.1.99 from Rust 1.99.1 | Rust source at commit `58cf8f9c35b355199727627d07ae34a4e2846d67`; MIT OR Apache-2.0 | Format and lint |
 | LLVM and LLD 23.1.6 | <https://github.com/llvm/llvm-project>; Apache-2.0 WITH LLVM-exception | Rust code generation and WASM linking. The compiler and linker are not themselves delivered. |
 | `wasm-bindgen-cli` 0.2.130 | <https://github.com/rustwasm/wasm-bindgen>; MIT OR Apache-2.0 | Generate web bindings. The CLI is not delivered. |
 | Node.js 24.22.3 and npm 11.19.1 | <https://github.com/nodejs/node>, MIT; <https://github.com/npm/cli>, Artistic-2.0 | Execute JavaScript tools and unit tests |

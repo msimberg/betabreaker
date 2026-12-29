@@ -49,11 +49,13 @@ contains no session state beyond the wrapped native owner.
 The Cargo workspace contains the native and adapter crates. `npm run build:wasm`
 compiles the adapter for `wasm32-unknown-unknown` and writes generated bindings
 to `build/wasm/`. Vite uses that directory as its public asset source and writes
-production files to `build/web/`. The one HTML entry and `main.ts` JavaScript
-entry preserve the exported client singleton. The worker fetches the generated
-JavaScript as a public asset and imports a temporary object URL, which it
-revokes after module loading. TypeScript loads the generated declaration from
-the same WASM build output. Generated files are not source inputs in Git.
+production files to `build/web/`. The one HTML entry and explicit `main.ts`
+JavaScript entry keep the exported client singleton after tree shaking. The
+worker fetches the generated JavaScript as a public asset and imports a
+temporary object URL, which it revokes after module loading. This keeps Vite's
+development transform away from the generated public module. TypeScript loads
+the generated declaration from the same WASM build output. Generated files are
+not source inputs in Git.
 
 Development and production-preview checks use independent Playwright-managed
 Vite servers. Both require strict local ports and the Chromium executable set
