@@ -11,6 +11,7 @@ pkgs.mkShell {
     rust.cargo
     rust.rustfmt
     rust.clippy
+    rust.rustc.llvmPackages.lld
     pkgs.wasm-bindgen-cli
     pkgs.nodejs_24
     pkgs.chromium
