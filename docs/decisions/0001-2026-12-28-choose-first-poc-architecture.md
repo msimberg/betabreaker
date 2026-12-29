@@ -284,8 +284,9 @@ arbitrary-wall recognition. Hold-model recognition and calibration require a
 separate decision and controlled evaluation.
 
 Choose reconstruction and vision implementations, the core language, device
-execution split and deployment constraints in subsequent decisions after
-measuring candidate implementations. Revisit this decision if the target
+execution split and deployment constraints in subsequent decisions. Measure
+candidate implementations on target devices before claiming useful latency,
+accuracy or support. Revisit this decision if the target
 runtime becomes native-first, the required input includes moving climbers, or
 local incremental processing cannot produce useful results at acceptable
 latency on the target devices.
