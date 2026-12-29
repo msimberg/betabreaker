@@ -11,8 +11,7 @@ void initialize();
 
 async function initialize(): Promise<void> {
   try {
-    const generatedModuleUrl = "/analysis.js";
-    const wasm = await import(/* @vite-ignore */ generatedModuleUrl) as typeof AnalysisWasm;
+    const wasm = await loadGeneratedModule();
     await wasm.default({ module_or_path: "/analysis_bg.wasm" });
     const owner = new wasm.AnalysisOwner();
 
@@ -22,6 +21,20 @@ async function initialize(): Promise<void> {
     postResponse({ type: "ready" });
   } catch (error) {
     postResponse({ type: "initialization-error", message: errorMessage(error) });
+  }
+}
+
+async function loadGeneratedModule(): Promise<typeof AnalysisWasm> {
+  const response = await fetch("/analysis.js");
+  if (!response.ok) {
+    throw new Error(`Generated module request failed with status ${response.status}`);
+  }
+
+  const moduleUrl = URL.createObjectURL(await response.blob());
+  try {
+    return await import(/* @vite-ignore */ moduleUrl) as typeof AnalysisWasm;
+  } finally {
+    URL.revokeObjectURL(moduleUrl);
   }
 }
 
