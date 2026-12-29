@@ -11,4 +11,4 @@ The current system architecture is documented in
 Entries have the form `- NNNN: [Title](filename.md) (YYYY-MM-DD)` and are listed
 in sequence order.
 
-No records have been created yet.
+- 0001: [Choose first POC architecture](0001-2026-12-28-choose-first-poc-architecture.md) (2026-12-28)
