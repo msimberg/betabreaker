@@ -2363,4 +2363,52 @@ mod tests {
         assert!(handler.handle(&above).is_err());
         assert_eq!(handler.request_high_water, MAX_REQUEST_ID);
     }
+
+    #[test]
+    fn global_ceiling_wrong_expected_revision_consumes_request_id() {
+        let mut handler = ProtocolHandler::new();
+        let create = r#"{"type":"operation","requestId":1,"command":{"operation":"create"}}"#;
+        assert!(handler.handle(create).is_ok());
+        let session = crate::SessionId::from_parts(1);
+        handler.owner.session.as_mut().expect("session").revision = u64::MAX;
+        let before = handler.owner().get_current(session).expect("state");
+        let max = u64::MAX.to_string();
+        let wrong = format!(
+            r#"{{"type":"operation","requestId":2,"command":{{"operation":"dispose","sessionId":"1","expectedRevision":"{}"}}}}"#,
+            u64::MAX - 1
+        );
+        let response = handler.handle(&wrong).expect("identified rejection");
+        let rejected: RejectedResponse = serde_json::from_str(&response).expect("rejected");
+        assert_eq!(rejected.code, ErrorCode::StaleRevision);
+        assert_eq!(rejected.request_id.get(), 2);
+        assert_eq!(rejected.operation, Some(Operation::Dispose));
+        assert_eq!(rejected.session_id.as_deref(), Some("1"));
+        assert_eq!(rejected.current_revision.as_deref(), Some(max.as_str()));
+        assert_eq!(handler.request_high_water, 2);
+        assert_eq!(handler.owner().get_current(session).expect("state"), before);
+        let duplicate: RejectedResponse =
+            serde_json::from_str(&handler.handle(&wrong).expect("duplicate")).expect("rejected");
+        assert_eq!(duplicate.code, ErrorCode::DuplicateRequest);
+        assert_eq!(duplicate.operation, None);
+        let stale = r#"{"type":"operation","requestId":1,"command":{"operation":"dispose","sessionId":"1","expectedRevision":"18446744073709551615"}}"#;
+        let stale: RejectedResponse =
+            serde_json::from_str(&handler.handle(stale).expect("stale")).expect("rejected");
+        assert_eq!(stale.code, ErrorCode::StaleRequest);
+        assert_eq!(handler.owner().get_current(session).expect("state"), before);
+        let dispose = r#"{"type":"operation","requestId":3,"command":{"operation":"dispose","sessionId":"1","expectedRevision":"18446744073709551615"}}"#;
+        let accepted = handler.handle(dispose).expect("accepted dispose");
+        let parsed: AcceptedResponse = serde_json::from_str(&accepted).expect("accepted");
+        assert_eq!(parsed.request_id.get(), 3);
+        assert_eq!(parsed.session_revision, max);
+        assert_eq!(
+            parsed.result,
+            ResultDto::Disposed {
+                disposed_session_id: "1".to_owned()
+            }
+        );
+        assert_eq!(
+            handler.owner().get_current(session),
+            Err(DomainError::NoActiveSession)
+        );
+    }
 }

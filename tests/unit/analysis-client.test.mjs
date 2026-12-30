@@ -648,3 +648,32 @@ test("accepted mutation must return global R+1 and affected-kind+1", async () =>
     assertTerminal(context, "runtime");
   }
 });
+
+test("wrong expected revision at global ceiling keeps cache and consumes no local request ID", async () => {
+  const context = harness();
+  await startReady(context);
+  const created = context.client.createSession();
+  context.worker.respond(acceptedCreate(1, "1"));
+  await created;
+  const current = context.client.getCurrent("1");
+  const overrides = Object.fromEntries(KINDS.map((kind) => [kind, {
+    number: MAX_U64.toString(),
+    parent: { sessionId: "1", kind, number: (MAX_U64 - 1n).toString() },
+  }]));
+  context.worker.respond(acceptedCurrent(2, "1", MAX_U64.toString(), overrides));
+  await current;
+  const beforeSnapshot = JSON.stringify(context.client.currentSession);
+  const messagesBefore = context.worker.messages.length;
+  await assert.rejects(
+    context.client.disposeSession("1", (MAX_U64 - 1n).toString()),
+    (error) => error instanceof OperationRejectedError && error.code === "stale-revision",
+  );
+  assert.equal(context.worker.messages.length, messagesBefore);
+  assert.equal(JSON.stringify(context.client.currentSession), beforeSnapshot);
+  assert.equal(context.client.readiness, "ready");
+  const disposed = context.client.disposeSession("1", MAX_U64.toString());
+  assert.equal(context.worker.parsedMessages().at(-1).requestId, 3);
+  context.worker.respond(acceptedDispose(3, "1", MAX_U64.toString()));
+  await disposed;
+  assert.equal(context.client.currentSession, null);
+});

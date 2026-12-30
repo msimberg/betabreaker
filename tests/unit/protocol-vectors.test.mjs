@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   MAX_REQUEST_BYTES,
-  decodeResponse,
   encodeInitializationErrorResponse,
   encodeOperationRequest,
   encodeReadyResponse,
@@ -76,7 +75,7 @@ test("positive response vectors decode and re-encode identically", () => {
 test("negative response vectors are rejected", () => {
   assert.ok(manifest.negativeResponses.length > 0);
   for (const vector of manifest.negativeResponses) {
-    assert.throws(() => decodeResponse(JSON.parse(vector.text)), vector.id);
+    assert.throws(() => parseResponseText(vector.text), vector.id);
   }
 });
 

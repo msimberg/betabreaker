@@ -78,8 +78,10 @@ response, declaration, and rejection types and the `ProtocolHandler`. The
 handler enforces the safe request-ID range and strict increase across
 identified envelopes. A larger identified request ID advances the high-water
 mark before command decoding, so later malformed-command or domain rejection
-consumes that ID. Unidentifiable envelopes return a protocol fault without a
-response and do not advance the high-water mark. Domain revisions and request
+consumes that ID. Request IDs require canonical JSON integer tokens without fractional or
+exponent notation. JSON number literals outside the finite `f64` range are
+unidentifiable envelope faults. Unidentifiable envelopes return a protocol
+fault without a response and do not advance the high-water mark. Domain revisions and request
 IDs are separate counters.
 
 `crates/analysis-wasm/src/lib.rs` wraps only `ProtocolHandler`. Its single

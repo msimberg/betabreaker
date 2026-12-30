@@ -1608,6 +1608,91 @@ fn protocol_request_id_and_high_water_contract() {
 }
 
 #[test]
+fn protocol_fatal_envelopes_preserve_request_ids_and_domain_state() {
+    let create = serde_json::to_string(&OperationRequest::new(
+        RequestId::first(),
+        analysis::protocol::CommandDto::Create,
+    ))
+    .expect("create request");
+    let valid_same_id = r#"{"type":"operation","requestId":2,"command":{"operation":"get-current","sessionId":"1"}}"#;
+    for fatal_text in [
+        r#"{"type":"operation","requestId":2.0,"command":{"operation":"create"}}"#,
+        r#"{"type":"operation","requestId":2e0,"command":{"operation":"create"}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"set-nominal-scale","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"sceneUnitsPerNominalUnit":1e400}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"set-nominal-scale","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"sceneUnitsPerNominalUnit":-1e400}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"set-orientation","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"up":[0,1e400,0],"forward":[0,0,1],"origin":"user-declared"}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"set-gravity","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"down":[0,-1e400,0],"origin":"user-declared"}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"set-body-profile","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"shoulderWidth":1e400,"hipWidth":0.3,"torsoLength":0.5,"armReach":0.7,"legReach":0.9,"centerOfMassAboveHip":0.1}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"declare-frame","sessionId":"1","expectedRevision":"1","input":{"sourceId":"1","sourceSequence":"1","timestampMicroseconds":"0","width":1e400,"height":1}}}"#,
+    ] {
+        let mut handler = ProtocolHandler::new();
+        assert!(handler.handle(&create).is_ok());
+        let before = handler.owner().get_current(session_id(1)).expect("state");
+        assert!(
+            handler.handle(fatal_text).is_err(),
+            "expected fatal envelope for {fatal_text}"
+        );
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+        let accepted = handler
+            .handle(valid_same_id)
+            .expect("same ID remains usable");
+        let parsed: AcceptedResponse = serde_json::from_str(&accepted).expect("accepted");
+        assert_eq!(parsed.request_id.get(), 2);
+        let duplicate: RejectedResponse =
+            serde_json::from_str(&handler.handle(valid_same_id).expect("duplicate"))
+                .expect("rejected");
+        assert_eq!(duplicate.code, ErrorCode::DuplicateRequest);
+        let stale_text = r#"{"type":"operation","requestId":1,"command":{"operation":"get-current","sessionId":"1"}}"#;
+        let stale: RejectedResponse =
+            serde_json::from_str(&handler.handle(stale_text).expect("stale")).expect("rejected");
+        assert_eq!(stale.code, ErrorCode::StaleRequest);
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+    }
+
+    let mut handler = ProtocolHandler::new();
+    assert!(handler.handle(&create).is_ok());
+    let before = handler.owner().get_current(session_id(1)).expect("state");
+    for (request_id, ratio) in [(2, "0"), (3, "-1")] {
+        let text = format!(
+            r#"{{"type":"operation","requestId":{request_id},"command":{{"operation":"set-nominal-scale","sessionId":"1","expectedRevision":"1","input":{{"status":"declared","scene":{{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"}},"sceneUnitsPerNominalUnit":{ratio}}}}}}}"#
+        );
+        let response = handler.handle(&text).expect("identified domain rejection");
+        let parsed: RejectedResponse = serde_json::from_str(&response).expect("rejected");
+        assert_eq!(parsed.code, ErrorCode::InvalidValue);
+        assert_eq!(parsed.request_id.get(), request_id);
+        assert_eq!(
+            parsed.operation,
+            Some(analysis::protocol::Operation::SetNominalScale)
+        );
+        assert_eq!(parsed.session_id.as_deref(), Some("1"));
+        assert_eq!(parsed.current_revision.as_deref(), Some("1"));
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+        let replay: RejectedResponse =
+            serde_json::from_str(&handler.handle(&text).expect("duplicate")).expect("rejected");
+        assert_eq!(replay.code, ErrorCode::DuplicateRequest);
+    }
+    let stale_text = r#"{"type":"operation","requestId":1,"command":{"operation":"get-current","sessionId":"1"}}"#;
+    let stale: RejectedResponse =
+        serde_json::from_str(&handler.handle(stale_text).expect("stale")).expect("rejected");
+    assert_eq!(stale.code, ErrorCode::StaleRequest);
+    let valid_text = r#"{"type":"operation","requestId":4,"command":{"operation":"get-current","sessionId":"1"}}"#;
+    assert!(handler.handle(valid_text).is_ok());
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+}
+
+#[test]
 fn protocol_decimal_error_mapping_and_wire_validation() {
     fn send_rejected(
         handler: &mut ProtocolHandler,

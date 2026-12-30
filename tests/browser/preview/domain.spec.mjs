@@ -49,6 +49,22 @@ async function installObserver(page) {
                         value.command.extra = true;
                       }
                       outgoing = JSON.stringify(value);
+                    } else if (observation.mode === "fractional-request-id") {
+                      observation.mode = "normal";
+                      outgoing = message.replace(/"requestId":([0-9]+)/, '"requestId":$1.0');
+                    } else if (observation.mode === "exponent-request-id") {
+                      observation.mode = "normal";
+                      outgoing = message.replace(/"requestId":([0-9]+)/, '"requestId":$1e0');
+                    } else if (
+                      observation.mode === "out-of-range-scale-positive"
+                      || observation.mode === "out-of-range-scale-negative"
+                    ) {
+                      const negative = observation.mode === "out-of-range-scale-negative";
+                      observation.mode = "normal";
+                      outgoing = message.replace(
+                        /"sceneUnitsPerNominalUnit":-?[0-9.eE+]+/,
+                        `"sceneUnitsPerNominalUnit":${negative ? "-" : ""}1e400`,
+                      );
                     } else if (observation.mode === "missing-request-id") {
                       observation.mode = "normal";
                       const value = JSON.parse(message);
@@ -283,5 +299,370 @@ test("old session commands stay rejected after replacement while retained values
   assert.equal(result.oldFrozen, true);
   assert.equal(result.oldSource, "retained-source");
   assert.equal(result.readiness, "ready");
+  expect(page.workers().length).toBe(1);
+});
+
+for (const mode of [
+  "fractional-request-id",
+  "exponent-request-id",
+  "out-of-range-scale-positive",
+  "out-of-range-scale-negative",
+]) {
+  test(`unidentifiable raw numeric envelope ${mode} is fatal without a rejection response`, async ({ page }) => {
+    await installObserver(page);
+    const workerPromise = page.waitForEvent("worker");
+    await page.goto("/");
+    await expect(page.locator("#status")).toHaveText("Ready");
+    const url = await entryModuleUrl(page);
+    const worker = await workerPromise;
+    const workerClosed = new Promise((resolve) => worker.once("close", resolve));
+    const outcome = await page.evaluate(async ({ moduleUrl, mode }) => {
+      const { analysisClient: client } = await import(moduleUrl);
+      const created = await client.createSession();
+      const sessionId = created.snapshot.sessionId;
+      globalThis.__protocolObservation.mode = mode;
+      let pendingName = null;
+      let pendingMessage = null;
+      try {
+        if (mode.startsWith("out-of-range-scale")) {
+          await client.setNominalScale(sessionId, created.snapshot.sessionRevision, {
+            status: "declared",
+            scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+            sceneUnitsPerNominalUnit: 0.25,
+          });
+        } else {
+          await client.getCurrent(sessionId);
+        }
+      } catch (error) {
+        pendingName = error.name;
+        pendingMessage = error.message;
+      }
+      return {
+        pendingName,
+        pendingMessage,
+        readiness: client.readiness,
+        cached: client.currentSession,
+        state: document.querySelector("#status").dataset.state,
+        sessionText: document.querySelector("#session").textContent,
+      };
+    }, { moduleUrl: url, mode });
+    await workerClosed;
+    assert.equal(outcome.readiness, "closed");
+    assert.equal(outcome.cached, null);
+    assert.equal(outcome.state, "fatal-runtime");
+    assert.equal(outcome.sessionText, "No session");
+    assert.match(outcome.pendingName, /Error/);
+    assert.notEqual(outcome.pendingName, "OperationRejectedError");
+    const observed = await observation(page);
+    assert.equal(observed.workerConstructions, 1);
+    assert.equal(observed.responses[0], '{"type":"ready"}');
+    assert.equal(observed.responses.length, 2);
+    assert.equal(JSON.parse(observed.responses[1]).type, "accepted");
+    assert.equal(observed.responses.some((text) => JSON.parse(text).type === "rejected"), false);
+    assert.match(outcome.pendingMessage, /invalid-request/);
+    expect(page.workers().length).toBe(0);
+  });
+}
+
+test("identified finite domain-invalid values reject nonfatally with exact correlation and unchanged state", async ({ page }) => {
+  await installObserver(page);
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const result = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const created = await client.createSession();
+    const sessionId = created.snapshot.sessionId;
+    const declared = await client.declareSource(sessionId, created.snapshot.sessionRevision, {
+      kind: "synthetic",
+      name: "source",
+    });
+    const before = JSON.stringify(declared.snapshot);
+    const revision = declared.snapshot.sessionRevision;
+    const rejected = [];
+    for (const ratio of [0, -1]) {
+      try {
+        await client.setNominalScale(sessionId, revision, {
+          status: "declared",
+          scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+          sceneUnitsPerNominalUnit: ratio,
+        });
+      } catch (error) {
+        rejected.push(error.code);
+      }
+    }
+    const current = await client.getCurrent(sessionId);
+    return {
+      rejected,
+      before,
+      after: JSON.stringify(current.snapshot),
+      cached: JSON.stringify(client.currentSession),
+      readiness: client.readiness,
+      sessionRevision: current.snapshot.sessionRevision,
+    };
+  }, url);
+  assert.deepEqual(result.rejected, ["invalid-value", "invalid-value"]);
+  assert.equal(result.after, result.before);
+  assert.equal(result.cached, result.before);
+  assert.equal(result.readiness, "ready");
+  assert.equal(result.sessionRevision, "2");
+  const observed = await observation(page);
+  const requests = observed.requests.map((text) => JSON.parse(text));
+  const responses = observed.responses.slice(1).map((text) => JSON.parse(text));
+  const rejectedResponses = responses.filter((response) => response.type === "rejected");
+  assert.equal(rejectedResponses.length, 2);
+  for (const response of rejectedResponses) {
+    assert.equal(response.code, "invalid-value");
+    assert.equal(response.operation, "set-nominal-scale");
+    assert.equal(response.sessionId, "1");
+    assert.equal(response.currentRevision, "2");
+  }
+  for (let index = 0; index < rejectedResponses.length; index += 1) {
+    const requestId = rejectedResponses[index].requestId;
+    assert.equal(requests.some((request) => request.requestId === requestId), true);
+  }
+  const requestIds = requests.map((request) => request.requestId);
+  assert.deepEqual(requestIds, [...requestIds].sort((left, right) => left - right));
+  assert.equal(new Set(requestIds).size, requestIds.length);
+  expect(page.workers().length).toBe(1);
+});
+
+test("disposed session retained output keeps every nested declaration field inspectable", async ({ page }) => {
+  await installObserver(page);
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const result = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const created = await client.createSession();
+    const sessionId = created.snapshot.sessionId;
+    let revision = created.snapshot.sessionRevision;
+    let last;
+    last = await client.declareSource(sessionId, revision, { kind: "synthetic", name: "synthetic-wall" });
+    revision = last.snapshot.sessionRevision;
+    last = await client.declareSource(sessionId, revision, { kind: "recorded-video", name: "recorded-wall" });
+    revision = last.snapshot.sessionRevision;
+    last = await client.declareFrame(sessionId, revision, {
+      sourceId: "1",
+      sourceSequence: "1",
+      timestampMicroseconds: "-9223372036854775808",
+      width: 4,
+      height: 3,
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.declareFrame(sessionId, revision, {
+      sourceId: "1",
+      sourceSequence: "3",
+      timestampMicroseconds: "9223372036854775807",
+      width: 4,
+      height: 3,
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.declareObservation(sessionId, revision, {
+      frameId: { sourceId: "1", sourceSequence: "1" },
+      region: { x: 3, y: 2, width: 1, height: 1 },
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.declareObservation(sessionId, revision, {
+      frameId: { sourceId: "1", sourceSequence: "3" },
+      region: { x: 1, y: 1, width: 3, height: 2 },
+    });
+    revision = last.snapshot.sessionRevision;
+    const scene = { binding: "deferred", sceneId: "scene-1", revision: "rev-1" };
+    last = await client.setOrientation(sessionId, revision, {
+      status: "declared",
+      scene,
+      up: [0, 1, 0],
+      forward: [0, 0, 1],
+      origin: "user-declared",
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.setGravity(sessionId, revision, {
+      status: "declared",
+      scene,
+      down: [0, -1, 0],
+      origin: "user-declared",
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.setNominalScale(sessionId, revision, {
+      status: "declared",
+      scene,
+      sceneUnitsPerNominalUnit: 0.25,
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.setBodyProfile(sessionId, revision, {
+      status: "declared",
+      scene,
+      shoulderWidth: 0.4,
+      hipWidth: 0.3,
+      torsoLength: 0.55,
+      armReach: 0.7,
+      legReach: 0.9,
+      centerOfMassAboveHip: 0.12,
+    });
+    revision = last.snapshot.sessionRevision;
+    last = await client.setRouteBoundaries(sessionId, revision, {
+      route: { binding: "deferred", routeId: "route-1", revision: "rev-1" },
+      start: {
+        status: "declared",
+        limbs: {
+          leftHand: [{ kind: "hold", holdId: "hold-1" }],
+          rightHand: [{ kind: "off-wall" }],
+          leftFoot: [{ kind: "hold", holdId: "hold-2" }],
+          rightFoot: [{ kind: "hold", holdId: "hold-3" }, { kind: "off-wall" }],
+        },
+      },
+      goal: {
+        status: "required-supports",
+        limbs: {
+          leftHand: [{ kind: "hold", holdId: "hold-1" }],
+          rightHand: null,
+          leftFoot: [{ kind: "off-wall" }],
+          rightFoot: null,
+        },
+      },
+    });
+    const retained = last.snapshot;
+    const retainedJson = JSON.stringify(retained);
+    const oldRevision = retained.sessionRevision;
+    const disposed = await client.disposeSession(sessionId, oldRevision);
+    let disposedCode = null;
+    try {
+      await client.getCurrent(sessionId);
+    } catch (error) {
+      disposedCode = error.code;
+    }
+    const newSession = await client.createSession();
+    let replacedOldCode = null;
+    try {
+      await client.getCurrent(sessionId);
+    } catch (error) {
+      replacedOldCode = error.code;
+    }
+    const evidence = retained.outputs[0].declaration;
+    const orientation = retained.outputs[1].declaration;
+    const gravity = retained.outputs[2].declaration;
+    const scale = retained.outputs[3].declaration;
+    const body = retained.outputs[4].declaration;
+    const boundaries = retained.outputs[5].declaration;
+    const refreeze = (value) => {
+      if (value === null || typeof value !== "object") return true;
+      if (!Object.isFrozen(value)) return false;
+      return Object.values(value).every(refreeze);
+    };
+    return {
+      disposedKind: disposed.kind,
+      disposedSessionId: disposed.disposedSessionId,
+      disposedCode,
+      replacedOldCode,
+      newSessionId: newSession.snapshot.sessionId,
+      retainedJson,
+      retainedUnchanged: JSON.stringify(retained) === retainedJson,
+      retainedFrozen: refreeze(retained),
+      retainedSessionId: retained.sessionId,
+      outputRevisions: retained.outputs.map((output) => output.revision),
+      sources: evidence.sources,
+      frames: evidence.frames,
+      observations: evidence.observations,
+      orientation,
+      gravity,
+      scale,
+      body,
+      boundaries,
+    };
+  }, url);
+  assert.equal(result.disposedKind, "disposed");
+  assert.equal(result.disposedSessionId, "1");
+  assert.equal(result.disposedCode, "no-session");
+  assert.equal(result.replacedOldCode, "session-mismatch");
+  assert.equal(result.newSessionId, "2");
+  assert.equal(result.retainedUnchanged, true);
+  assert.equal(result.retainedFrozen, true);
+  assert.equal(result.retainedSessionId, "1");
+  assert.deepEqual(result.outputRevisions.map((revision) => revision.sessionId), ["1", "1", "1", "1", "1", "1"]);
+  assert.deepEqual(result.sources, [
+    { sourceId: "1", kind: "synthetic", name: "synthetic-wall" },
+    { sourceId: "2", kind: "recorded-video", name: "recorded-wall" },
+  ]);
+  assert.deepEqual(result.frames, [
+    {
+      frameId: { sourceId: "1", sourceSequence: "1" },
+      timestampMicroseconds: "-9223372036854775808",
+      width: 4,
+      height: 3,
+    },
+    {
+      frameId: { sourceId: "1", sourceSequence: "3" },
+      timestampMicroseconds: "9223372036854775807",
+      width: 4,
+      height: 3,
+    },
+  ]);
+  assert.deepEqual(result.observations, [
+    {
+      observationId: "1",
+      frameId: { sourceId: "1", sourceSequence: "1" },
+      region: { x: 3, y: 2, width: 1, height: 1 },
+    },
+    {
+      observationId: "2",
+      frameId: { sourceId: "1", sourceSequence: "3" },
+      region: { x: 1, y: 1, width: 3, height: 2 },
+    },
+  ]);
+  assert.deepEqual(result.orientation, {
+    kind: "orientation",
+    status: "declared",
+    scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+    up: [0, 1, 0],
+    forward: [0, 0, 1],
+    origin: "user-declared",
+  });
+  assert.deepEqual(result.gravity, {
+    kind: "gravity",
+    status: "declared",
+    scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+    down: [0, -1, 0],
+    origin: "user-declared",
+  });
+  assert.deepEqual(result.scale, {
+    kind: "nominal-scale",
+    status: "declared",
+    scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+    sceneUnitsPerNominalUnit: 0.25,
+  });
+  assert.deepEqual(result.body, {
+    kind: "body-profile",
+    status: "declared",
+    scene: { binding: "deferred", sceneId: "scene-1", revision: "rev-1" },
+    shoulderWidth: 0.4,
+    hipWidth: 0.3,
+    torsoLength: 0.55,
+    armReach: 0.7,
+    legReach: 0.9,
+    centerOfMassAboveHip: 0.12,
+  });
+  assert.deepEqual(result.boundaries, {
+    kind: "route-boundaries",
+    route: { binding: "deferred", routeId: "route-1", revision: "rev-1" },
+    start: {
+      status: "declared",
+      limbs: {
+        leftHand: [{ kind: "hold", holdId: "hold-1" }],
+        rightHand: [{ kind: "off-wall" }],
+        leftFoot: [{ kind: "hold", holdId: "hold-2" }],
+        rightFoot: [{ kind: "hold", holdId: "hold-3" }, { kind: "off-wall" }],
+      },
+    },
+    goal: {
+      status: "required-supports",
+      limbs: {
+        leftHand: [{ kind: "hold", holdId: "hold-1" }],
+        rightHand: null,
+        leftFoot: [{ kind: "off-wall" }],
+        rightFoot: null,
+      },
+    },
+  });
   expect(page.workers().length).toBe(1);
 });

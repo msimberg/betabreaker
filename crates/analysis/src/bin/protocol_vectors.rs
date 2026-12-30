@@ -1058,7 +1058,70 @@ fn build_negative_decode_requests(store: &mut VectorStore) {
         fatal,
         invalid_request,
     );
-
+    add_decode_negative(
+        store,
+        "negative-request-id-integral-decimal",
+        "Integral decimal display request ID",
+        r#"{"type":"operation","requestId":1.0,"command":{"operation":"create"}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-request-id-exponent",
+        "Exponent display request ID",
+        r#"{"type":"operation","requestId":1e0,"command":{"operation":"create"}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-scale-out-of-range-positive",
+        "Out-of-range positive nominal scale literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"set-nominal-scale","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"sceneUnitsPerNominalUnit":1e400}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-scale-out-of-range-negative",
+        "Out-of-range negative nominal scale literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"set-nominal-scale","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"sceneUnitsPerNominalUnit":-1e400}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-orientation-out-of-range",
+        "Out-of-range orientation vector component literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"set-orientation","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"up":[0,1e400,0],"forward":[0,0,1],"origin":"user-declared"}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-gravity-out-of-range",
+        "Out-of-range gravity vector component literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"set-gravity","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"down":[0,-1e400,0],"origin":"user-declared"}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-body-out-of-range",
+        "Out-of-range body profile literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"set-body-profile","sessionId":"1","expectedRevision":"1","input":{"status":"declared","scene":{"binding":"deferred","sceneId":"scene-1","revision":"rev-1"},"shoulderWidth":1e400,"hipWidth":0.3,"torsoLength":0.5,"armReach":0.7,"legReach":0.9,"centerOfMassAboveHip":0.1}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
+    add_decode_negative(
+        store,
+        "negative-frame-width-out-of-range-literal",
+        "Out-of-range frame width literal",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"declare-frame","sessionId":"1","expectedRevision":"1","input":{"sourceId":"1","sourceSequence":"1","timestampMicroseconds":"0","width":1e400,"height":1}}}"#.to_owned(),
+        fatal,
+        invalid_request,
+    );
     let identified = |command: Value| envelope_json(json!(1), command);
 
     add_decode_negative(store, "negative-envelope-extra", "Extra envelope field", json!({"type": "operation", "requestId": 1, "extra": true, "command": {"operation": "create"}}).to_string(), false, invalid_request);
@@ -2651,8 +2714,46 @@ fn build_status_responses(store: &mut VectorStore) {
     );
 }
 
+fn response_by_id(store: &VectorStore, id: &str) -> Value {
+    let text = store
+        .responses
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .and_then(|entry| entry["text"].as_str())
+        .unwrap_or_else(|| panic!("missing response {id}"));
+    serde_json::from_str(text).expect("response JSON")
+}
+
+fn response_where(store: &VectorStore, predicate: impl Fn(&Value) -> bool) -> Value {
+    for entry in &store.responses {
+        let Some(text) = entry["text"].as_str() else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if predicate(&value) {
+            return value;
+        }
+    }
+    panic!("missing matching response");
+}
+
 fn build_negative_responses(store: &mut VectorStore) {
-    let cases = [
+    let ready = response_by_id(store, "response-ready");
+    let initialization = response_by_id(store, "response-initialization-error");
+    let created = response_by_id(store, "browser-transport-01");
+    let rejected = response_by_id(store, "rejection-session-mismatch");
+    let output_response = response_where(store, |value| {
+        value.get("type").and_then(Value::as_str) == Some("accepted")
+            && value
+                .get("result")
+                .and_then(|result| result.get("kind"))
+                .and_then(Value::as_str)
+                == Some("output")
+    });
+
+    let mut cases: Vec<(&str, &str, Value)> = vec![
         (
             "negative-response-unknown-type",
             "Unknown response type",
@@ -2661,7 +2762,11 @@ fn build_negative_responses(store: &mut VectorStore) {
         (
             "negative-response-ready-extra",
             "Ready with an extra field",
-            json!({"type": "ready", "extra": true}),
+            {
+                let mut value = ready.clone();
+                value["extra"] = json!(true);
+                value
+            },
         ),
         (
             "negative-response-rejected-missing",
@@ -2671,13 +2776,236 @@ fn build_negative_responses(store: &mut VectorStore) {
         (
             "negative-response-accepted-missing",
             "Accepted response missing result",
-            json!({"type": "accepted", "requestId": 1, "operation": "create", "sessionId": "1", "sessionRevision": "1"}),
+            {
+                let mut value = created.clone();
+                value.as_object_mut().expect("object").remove("result");
+                value
+            },
+        ),
+        (
+            "negative-response-initialization-missing-message",
+            "Initialization error missing message",
+            {
+                let mut value = initialization.clone();
+                value.as_object_mut().expect("object").remove("message");
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-extra",
+            "Accepted response with an extra field",
+            {
+                let mut value = created.clone();
+                value["extra"] = json!(true);
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-request-id-decimal",
+            "Accepted response with integral decimal request ID",
+            {
+                let mut value = created.clone();
+                value["requestId"] = json!(1.0);
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-request-id-zero",
+            "Accepted response with zero request ID",
+            {
+                let mut value = created.clone();
+                value["requestId"] = json!(0);
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-operation-invalid",
+            "Accepted response with unknown operation",
+            {
+                let mut value = created.clone();
+                value["operation"] = json!("unknown");
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-session-invalid",
+            "Accepted response with noncanonical session ID",
+            {
+                let mut value = created.clone();
+                value["sessionId"] = json!("01");
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-session-revision-zero",
+            "Accepted response with zero session revision",
+            {
+                let mut value = created.clone();
+                value["sessionRevision"] = json!("0");
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-result-kind",
+            "Accepted response with invalid result kind",
+            {
+                let mut value = created.clone();
+                value["result"]["kind"] = json!("mystery");
+                value
+            },
+        ),
+        (
+            "negative-response-snapshot-output-count",
+            "Snapshot with five outputs",
+            {
+                let mut value = created.clone();
+                value["result"]["snapshot"]["outputs"]
+                    .as_array_mut()
+                    .expect("outputs")
+                    .pop();
+                value
+            },
+        ),
+        (
+            "negative-response-snapshot-output-order",
+            "Snapshot outputs out of declaration-kind order",
+            {
+                let mut value = created.clone();
+                value["result"]["snapshot"]["outputs"]
+                    .as_array_mut()
+                    .expect("outputs")
+                    .swap(0, 1);
+                value
+            },
+        ),
+        (
+            "negative-response-parent-arithmetic",
+            "Output parent is not the preceding same-kind revision",
+            {
+                let mut value = created.clone();
+                value["result"]["snapshot"]["outputs"][0]["parent"] =
+                    json!({"sessionId": "1", "kind": "evidence", "number": "1"});
+                value
+            },
+        ),
+        (
+            "negative-response-declaration-kind-mismatch",
+            "Output declaration kind does not match revision kind",
+            {
+                let mut value = created.clone();
+                value["result"]["snapshot"]["outputs"][1]["declaration"]["kind"] = json!("gravity");
+                value
+            },
+        ),
+        (
+            "negative-response-accepted-session-mismatch",
+            "Accepted response session does not match snapshot",
+            {
+                let mut value = created.clone();
+                value["sessionId"] = json!("2");
+                value
+            },
+        ),
+        (
+            "negative-response-disposed-mismatch",
+            "Disposed result session ID does not match response",
+            json!({
+                "type": "accepted",
+                "requestId": 1,
+                "operation": "dispose",
+                "sessionId": "1",
+                "sessionRevision": "1",
+                "result": {"kind": "disposed", "disposedSessionId": "2"}
+            }),
+        ),
+        (
+            "negative-response-output-change-mismatch",
+            "Get-output change does not match output revision kind",
+            {
+                let mut value = output_response.clone();
+                let current = value["result"]["change"]
+                    .as_str()
+                    .expect("change")
+                    .to_owned();
+                value["result"]["change"] = json!(if current == "orientation" {
+                    "gravity"
+                } else {
+                    "orientation"
+                });
+                value
+            },
+        ),
+        (
+            "negative-response-rejected-diagnostic-pair",
+            "Rejected diagnostic session fields disagree",
+            {
+                let mut value = rejected.clone();
+                value["currentRevision"] = Value::Null;
+                value
+            },
+        ),
+        (
+            "negative-response-rejected-current-revision-invalid",
+            "Rejected currentRevision is noncanonical",
+            {
+                let mut value = rejected.clone();
+                value["currentRevision"] = json!("01");
+                value
+            },
+        ),
+        (
+            "negative-response-rejected-session-id-zero",
+            "Rejected sessionId is zero",
+            {
+                let mut value = rejected.clone();
+                value["sessionId"] = json!("0");
+                value
+            },
+        ),
+        (
+            "negative-response-rejected-code-invalid",
+            "Rejected code is unknown",
+            {
+                let mut value = rejected.clone();
+                value["code"] = json!("not-a-code");
+                value
+            },
+        ),
+        (
+            "negative-response-rejected-operation-invalid",
+            "Rejected operation is unknown",
+            {
+                let mut value = rejected.clone();
+                value["operation"] = json!("bogus");
+                value
+            },
         ),
     ];
-    for (id, description, value) in cases {
+    for (id, description, value) in cases.drain(..) {
         let text = value.to_string();
         store.add_negative_response(id, description, &text);
     }
+    store.add_negative_response(
+        "negative-response-malformed-json",
+        "Malformed JSON response text",
+        "{",
+    );
+    store.add_negative_response("negative-response-array", "Non-object JSON response", "[]");
+    let exponent_text = created
+        .to_string()
+        .replacen("\"requestId\":1", "\"requestId\":1e0", 1);
+    store.add_negative_response(
+        "negative-response-accepted-request-id-exponent",
+        "Accepted response with exponent request ID",
+        &exponent_text,
+    );
+    let mut rejected_decimal = rejected.clone();
+    rejected_decimal["requestId"] = json!(1.0);
+    store.add_negative_response(
+        "negative-response-rejected-request-id-decimal",
+        "Rejected response with integral decimal request ID",
+        &rejected_decimal.to_string(),
+    );
 }
 
 fn required_coverage() -> BTreeSet<String> {

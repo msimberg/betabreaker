@@ -1208,6 +1208,125 @@ function parseCommand(value: unknown): OperationCommand {
   }
 }
 
+function containsNonFiniteNumber(value: unknown): boolean {
+  if (typeof value === "number") {
+    return !Number.isFinite(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsNonFiniteNumber);
+  }
+  if (isRecord(value)) {
+    return Object.values(value).some(containsNonFiniteNumber);
+  }
+  return false;
+}
+
+function readJsonStringEnd(text: string, start: number): number {
+  let index = start + 1;
+  while (index < text.length) {
+    if (text[index] === "\\") {
+      index += 2;
+      continue;
+    }
+    if (text[index] === '"') {
+      return index + 1;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function skipJsonWhitespace(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) {
+    index += 1;
+  }
+  return index;
+}
+
+function skipJsonValue(text: string, start: number): number {
+  let index = skipJsonWhitespace(text, start);
+  const first = text[index];
+  if (first === '"') {
+    return readJsonStringEnd(text, index);
+  }
+  if (first === "{" || first === "[") {
+    const closing = first === "{" ? "}" : "]";
+    index += 1;
+    while (index < text.length) {
+      index = skipJsonWhitespace(text, index);
+      if (text[index] === closing) {
+        return index + 1;
+      }
+      if (first === "{" && text[index] === '"') {
+        index = readJsonStringEnd(text, index);
+        index = skipJsonWhitespace(text, index);
+        if (text[index] === ":") {
+          index += 1;
+        }
+      }
+      index = skipJsonValue(text, index);
+      index = skipJsonWhitespace(text, index);
+      if (text[index] === ",") {
+        index += 1;
+      }
+    }
+    return index;
+  }
+  while (index < text.length && !/[\s,\]}]/.test(text[index])) {
+    index += 1;
+  }
+  return index;
+}
+
+function topLevelPropertyToken(text: string, property: string): string | null {
+  let index = skipJsonWhitespace(text, 0);
+  if (text[index] !== "{") {
+    return null;
+  }
+  index += 1;
+  let found: string | null = null;
+  while (index < text.length) {
+    index = skipJsonWhitespace(text, index);
+    if (text[index] === "}") {
+      break;
+    }
+    if (text[index] !== '"') {
+      return null;
+    }
+    const keyEnd = readJsonStringEnd(text, index);
+    let key: string;
+    try {
+      key = JSON.parse(text.slice(index, keyEnd)) as string;
+    } catch {
+      return null;
+    }
+    index = skipJsonWhitespace(text, keyEnd);
+    if (text[index] !== ":") {
+      return null;
+    }
+    index = skipJsonWhitespace(text, index + 1);
+    const valueEnd = skipJsonValue(text, index);
+    if (key === property) {
+      found = text.slice(index, valueEnd);
+    }
+    index = skipJsonWhitespace(text, valueEnd);
+    if (text[index] === ",") {
+      index += 1;
+      continue;
+    }
+    if (text[index] === "}") {
+      break;
+    }
+    return null;
+  }
+  return found;
+}
+
+function isCanonicalJsonIntegerToken(token: string): boolean {
+  return /^[1-9][0-9]*$/.test(token);
+}
+
 export function validateRequestText(text: string): RequestValidation {
   if (utf8ByteLength(text) > MAX_REQUEST_BYTES) {
     return { ok: false, fatal: true, code: "invalid-request" };
@@ -1218,11 +1337,20 @@ export function validateRequestText(text: string): RequestValidation {
   } catch {
     return { ok: false, fatal: true, code: "invalid-request" };
   }
+  if (isRecord(value) && value.type === "operation" && isSafeRequestId(value.requestId)) {
+    const token = topLevelPropertyToken(text, "requestId");
+    if (token === null || !isCanonicalJsonIntegerToken(token)) {
+      return { ok: false, fatal: true, code: "invalid-request" };
+    }
+  }
   return validateRequestValue(value);
 }
 
 export function validateRequestValue(value: unknown): RequestValidation {
   if (!isRecord(value)) {
+    return { ok: false, fatal: true, code: "invalid-request" };
+  }
+  if (containsNonFiniteNumber(value)) {
     return { ok: false, fatal: true, code: "invalid-request" };
   }
   if (value.type !== "operation") {
@@ -1920,6 +2048,15 @@ export function parseResponseText(text: unknown): WorkerResponse {
     value = JSON.parse(text);
   } catch {
     responseFail("worker response is not valid JSON");
+  }
+  if (containsNonFiniteNumber(value)) {
+    responseFail("worker response contains a non-finite number");
+  }
+  if (isRecord(value) && Object.hasOwn(value, "requestId")) {
+    const token = topLevelPropertyToken(text, "requestId");
+    if (token === null || !isCanonicalJsonIntegerToken(token)) {
+      responseFail("worker response requestId is not a canonical JSON integer");
+    }
   }
   return decodeResponse(value);
 }
