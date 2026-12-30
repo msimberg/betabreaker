@@ -26,7 +26,10 @@ concepts.
 
 Always ensure that the writing works standalone within the repo i.e. that it is
 not leaking assumed context from an agent session. The writing has to work even
-within a new session or for a human reading the text outside of a session.
+within a new session or for a human reading the text outside of a session. In
+particular, this means never referencing local task identifiers, uncommitted
+documents, decisions or discussions that only exist in agent sessions, etc. in
+commit messages, documents, code comments etc.
 
 When writing longer-form text like documentation or ADRs, ensure that the
 writing progresses logically, starting at a high level moving towards detail. Do
@@ -79,6 +82,7 @@ Link to the primary source.
 Use Conventional Commits for commit messages. Use the body to explain
 motivation, alternatives, consequences. If historical context needs to be
 explained for the changes, they belong in the commit message, not in code
-comments.
+comments. As for general writing, do not refer to artifacts etc. that only exist
+locally or in an agent session. See the writing section for more details.
 
 Do not use commit messages for session progress or status reports.
