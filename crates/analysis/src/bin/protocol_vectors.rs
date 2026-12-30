@@ -900,6 +900,73 @@ fn build_positive_requests(store: &mut VectorStore) {
         let request = create_request(RequestId::first(), command);
         store.add_positive_request(id, &request);
     }
+
+    let latest_scene_request = create_request(
+        RequestId::first(),
+        CommandDto::SetOrientation {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: OrientationDto::Declared {
+                scene: SceneReferenceDto {
+                    binding: BindingDto::Deferred,
+                    scene_id: "latest".to_owned(),
+                    revision: "rev-scene".to_owned(),
+                },
+                up: [0.0, 1.0, 0.0],
+                forward: [0.0, 0.0, 1.0],
+                origin: OriginDto::UserDeclared,
+            },
+        },
+    );
+    store.add_positive_request("request-orientation-scene-id-latest", &latest_scene_request);
+    store.mark("deferred.scene-id-latest");
+
+    let latest_route_request = create_request(
+        RequestId::first(),
+        CommandDto::SetRouteBoundaries {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: RouteBoundariesDto {
+                route: Some(RouteReferenceDto {
+                    binding: BindingDto::Deferred,
+                    route_id: "latest".to_owned(),
+                    revision: "rev-route".to_owned(),
+                }),
+                start: StartDto::Unresolved,
+                goal: GoalDto::TopOut,
+            },
+        },
+    );
+    store.add_positive_request("request-route-id-latest", &latest_route_request);
+    store.mark("deferred.route-id-latest");
+
+    let latest_hold_request = create_request(
+        RequestId::first(),
+        CommandDto::SetRouteBoundaries {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: RouteBoundariesDto {
+                route: Some(RouteReferenceDto {
+                    binding: BindingDto::Deferred,
+                    route_id: "route-1".to_owned(),
+                    revision: "rev-route".to_owned(),
+                }),
+                start: StartDto::Declared {
+                    limbs: StartLimbsDto {
+                        left_hand: vec![ContactDto::Hold {
+                            hold_id: "latest".to_owned(),
+                        }],
+                        right_hand: vec![ContactDto::OffWall],
+                        left_foot: vec![ContactDto::OffWall],
+                        right_foot: vec![ContactDto::OffWall],
+                    },
+                },
+                goal: GoalDto::Unresolved,
+            },
+        },
+    );
+    store.add_positive_request("request-hold-id-latest", &latest_hold_request);
+    store.mark("deferred.hold-id-latest");
 }
 
 fn envelope_json(request_id: Value, command: Value) -> String {
@@ -1607,6 +1674,7 @@ fn build_negative_decode_requests(store: &mut VectorStore) {
         false,
         invalid_value,
     );
+    store.mark("deferred.scene-revision-latest");
     add_decode_negative(
         store,
         "negative-scene-binding",
@@ -1761,6 +1829,17 @@ fn build_negative_decode_requests(store: &mut VectorStore) {
     let route = json!({"binding": "deferred", "routeId": "route-1", "revision": "rev-1"});
     let unresolved_start = json!({"status": "unresolved"});
     let unresolved_goal = json!({"status": "unresolved"});
+    add_decode_negative(
+        store,
+        "negative-route-revision-latest",
+        "Latest route alias revision is not accepted",
+        identified(
+            json!({"operation": "set-route-boundaries", "sessionId": "1", "expectedRevision": "1", "input": {"route": {"binding": "deferred", "routeId": "route-1", "revision": "latest"}, "start": unresolved_start, "goal": unresolved_goal}}),
+        ),
+        false,
+        invalid_value,
+    );
+    store.mark("deferred.route-revision-latest");
     add_decode_negative(
         store,
         "negative-route-start-without-route",
@@ -2036,6 +2115,171 @@ fn build_browser_script(store: &mut VectorStore) {
         .collect();
     store.scripts.push(json!({
         "name": "browser-transport",
+        "steps": steps,
+    }));
+}
+
+fn build_deferred_latest_script(store: &mut VectorStore) {
+    let mut harness = Harness::new(true);
+    let create_id = harness.next_request_id();
+    let create_text = serde_json::to_string(&OperationRequest::new(create_id, CommandDto::Create))
+        .expect("create request serializes");
+    let create_response = harness
+        .dispatch_text(&create_text)
+        .expect("create accepted");
+    harness.update_state(&create_response);
+
+    let invalid_scene = OperationRequest::new(
+        harness.next_request_id(),
+        CommandDto::SetOrientation {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: OrientationDto::Declared {
+                scene: SceneReferenceDto {
+                    binding: BindingDto::Deferred,
+                    scene_id: "scene-1".to_owned(),
+                    revision: "latest".to_owned(),
+                },
+                up: [0.0, 1.0, 0.0],
+                forward: [0.0, 0.0, 1.0],
+                origin: OriginDto::UserDeclared,
+            },
+        },
+    );
+    let invalid_scene_text = serde_json::to_string(&invalid_scene).expect("request serializes");
+    let invalid_scene_response = harness
+        .dispatch_text(&invalid_scene_text)
+        .expect("scene revision rejection");
+    let scene_rejected: RejectedResponse =
+        serde_json::from_str(&invalid_scene_response).expect("rejected JSON");
+    assert_eq!(scene_rejected.code, ErrorCode::InvalidValue);
+    assert_eq!(scene_rejected.operation, Some(Operation::SetOrientation));
+    assert_eq!(scene_rejected.session_id.as_deref(), Some("1"));
+    assert_eq!(scene_rejected.current_revision.as_deref(), Some("1"));
+    let duplicate_scene = harness
+        .dispatch_text(&invalid_scene_text)
+        .expect("duplicate rejection");
+    let duplicate_scene: RejectedResponse =
+        serde_json::from_str(&duplicate_scene).expect("rejected JSON");
+    assert_eq!(duplicate_scene.code, ErrorCode::DuplicateRequest);
+    assert_eq!(duplicate_scene.operation, None);
+    let stale_request = OperationRequest::new(
+        RequestId::first(),
+        CommandDto::GetCurrent {
+            session_id: "1".to_owned(),
+        },
+    );
+    let stale_text = serde_json::to_string(&stale_request).expect("request serializes");
+    let stale_response = harness.dispatch_text(&stale_text).expect("stale rejection");
+    let stale_rejected: RejectedResponse =
+        serde_json::from_str(&stale_response).expect("rejected JSON");
+    assert_eq!(stale_rejected.code, ErrorCode::StaleRequest);
+
+    let invalid_route = OperationRequest::new(
+        harness.next_request_id(),
+        CommandDto::SetRouteBoundaries {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: RouteBoundariesDto {
+                route: Some(RouteReferenceDto {
+                    binding: BindingDto::Deferred,
+                    route_id: "route-1".to_owned(),
+                    revision: "latest".to_owned(),
+                }),
+                start: StartDto::Unresolved,
+                goal: GoalDto::Unresolved,
+            },
+        },
+    );
+    let invalid_route_text = serde_json::to_string(&invalid_route).expect("request serializes");
+    let invalid_route_response = harness
+        .dispatch_text(&invalid_route_text)
+        .expect("route revision rejection");
+    let route_rejected: RejectedResponse =
+        serde_json::from_str(&invalid_route_response).expect("rejected JSON");
+    assert_eq!(route_rejected.code, ErrorCode::InvalidValue);
+    assert_eq!(
+        route_rejected.operation,
+        Some(Operation::SetRouteBoundaries)
+    );
+    assert_eq!(route_rejected.session_id.as_deref(), Some("1"));
+    assert_eq!(route_rejected.current_revision.as_deref(), Some("1"));
+    let duplicate_route = harness
+        .dispatch_text(&invalid_route_text)
+        .expect("duplicate rejection");
+    let duplicate_route: RejectedResponse =
+        serde_json::from_str(&duplicate_route).expect("rejected JSON");
+    assert_eq!(duplicate_route.code, ErrorCode::DuplicateRequest);
+
+    let valid_scene = OperationRequest::new(
+        harness.next_request_id(),
+        CommandDto::SetOrientation {
+            session_id: "1".to_owned(),
+            expected_revision: "1".to_owned(),
+            input: OrientationDto::Declared {
+                scene: SceneReferenceDto {
+                    binding: BindingDto::Deferred,
+                    scene_id: "latest".to_owned(),
+                    revision: "rev-scene".to_owned(),
+                },
+                up: [0.0, 1.0, 0.0],
+                forward: [0.0, 0.0, 1.0],
+                origin: OriginDto::UserDeclared,
+            },
+        },
+    );
+    let valid_scene_text = serde_json::to_string(&valid_scene).expect("request serializes");
+    let valid_scene_response = harness.dispatch_text(&valid_scene_text).expect("accepted");
+    harness.update_state(&valid_scene_response);
+
+    let valid_route = OperationRequest::new(
+        harness.next_request_id(),
+        CommandDto::SetRouteBoundaries {
+            session_id: "1".to_owned(),
+            expected_revision: "2".to_owned(),
+            input: RouteBoundariesDto {
+                route: Some(RouteReferenceDto {
+                    binding: BindingDto::Deferred,
+                    route_id: "latest".to_owned(),
+                    revision: "rev-route".to_owned(),
+                }),
+                start: StartDto::Declared {
+                    limbs: StartLimbsDto {
+                        left_hand: vec![ContactDto::Hold {
+                            hold_id: "latest".to_owned(),
+                        }],
+                        right_hand: vec![ContactDto::OffWall],
+                        left_foot: vec![ContactDto::OffWall],
+                        right_foot: vec![ContactDto::OffWall],
+                    },
+                },
+                goal: GoalDto::Unresolved,
+            },
+        },
+    );
+    let valid_route_text = serde_json::to_string(&valid_route).expect("request serializes");
+    let valid_route_response = harness.dispatch_text(&valid_route_text).expect("accepted");
+    harness.update_state(&valid_route_response);
+    let _ = harness.send_with(|state| CommandDto::GetCurrent {
+        session_id: state.sid(),
+    });
+
+    let steps: Vec<Value> = harness
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, (request_text, response_text))| {
+            let id = format!("deferred-latest-{:02}", index + 1);
+            store.add_response(&id, response_text);
+            json!({
+                "id": id,
+                "requestText": request_text,
+                "responseText": response_text,
+            })
+        })
+        .collect();
+    store.scripts.push(json!({
+        "name": "deferred-latest",
         "steps": steps,
     }));
 }
@@ -3037,6 +3281,11 @@ fn required_coverage() -> BTreeSet<String> {
     for key in [
         "binding.deferred",
         "body.declared",
+        "deferred.hold-id-latest",
+        "deferred.route-id-latest",
+        "deferred.route-revision-latest",
+        "deferred.scene-id-latest",
+        "deferred.scene-revision-latest",
         "body.undeclared",
         "contact.hold",
         "contact.off-wall",
@@ -3107,6 +3356,7 @@ fn main() {
     build_negative_decode_requests(&mut store);
     build_status_responses(&mut store);
     build_browser_script(&mut store);
+    build_deferred_latest_script(&mut store);
     build_rejection_vectors(&mut store);
     build_negative_responses(&mut store);
     let required = required_coverage();

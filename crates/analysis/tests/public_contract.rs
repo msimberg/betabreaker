@@ -1693,6 +1693,289 @@ fn protocol_fatal_envelopes_preserve_request_ids_and_domain_state() {
 }
 
 #[test]
+fn native_deferred_latest_opaque_identifiers_preserve_exact_revisions() {
+    let mut owner = SessionOwner::new();
+    let (session, created) = create_session(&mut owner);
+    let scene_id = SceneId::parse("latest").expect("opaque scene ID");
+    let scene_revision = DeferredRevision::parse("rev-scene").expect("exact scene revision");
+    let orientation_value = Orientation::Declared {
+        scene: SceneReference::new(scene_id.clone(), scene_revision.clone()),
+        up: [0.0, 1.0, 0.0],
+        forward: [0.0, 0.0, 1.0],
+        origin: Origin::UserDeclared,
+    };
+    let after_orientation = owner
+        .set_orientation(session, 1, orientation_value.clone())
+        .expect("scene latest accepted")
+        .snapshot()
+        .clone();
+    assert_eq!(created.session_revision(), 1);
+    assert_eq!(after_orientation.session_revision(), 2);
+    match orientation(&after_orientation) {
+        Orientation::Declared { scene, .. } => {
+            assert_eq!(scene.scene_id(), &scene_id);
+            assert_eq!(scene.scene_id().as_str(), "latest");
+            assert_eq!(scene.revision(), &scene_revision);
+            assert_eq!(scene.revision().as_str(), "rev-scene");
+            assert_ne!(scene.revision().as_str(), "latest");
+        }
+        other => panic!("unexpected orientation {other:?}"),
+    }
+
+    let route_id = RouteId::parse("latest").expect("opaque route ID");
+    let route_revision = DeferredRevision::parse("rev-route").expect("exact route revision");
+    let hold_id = HoldId::parse("latest").expect("opaque hold ID");
+    assert_ne!(scene_revision, route_revision);
+    let boundaries_value = RouteBoundaries {
+        route: Some(RouteReference::new(
+            route_id.clone(),
+            route_revision.clone(),
+        )),
+        start: Start::Declared(StartLimbs {
+            left_hand: vec![Contact::Hold(hold_id.clone())],
+            right_hand: vec![Contact::OffWall],
+            left_foot: vec![Contact::OffWall],
+            right_foot: vec![Contact::OffWall],
+        }),
+        goal: Goal::Unresolved,
+    };
+    let after_boundaries = owner
+        .set_route_boundaries(session, 2, boundaries_value.clone())
+        .expect("route and hold latest accepted")
+        .snapshot()
+        .clone();
+    assert_eq!(after_boundaries.session_revision(), 3);
+    let boundaries = route_boundaries(&after_boundaries);
+    let route = boundaries.route.as_ref().expect("deferred route");
+    assert_eq!(route.route_id(), &route_id);
+    assert_eq!(route.route_id().as_str(), "latest");
+    assert_eq!(route.revision(), &route_revision);
+    assert_eq!(route.revision().as_str(), "rev-route");
+    assert_ne!(route.revision().as_str(), "latest");
+    match &boundaries.start {
+        Start::Declared(limbs) => match &limbs.left_hand[0] {
+            Contact::Hold(contact_id) => {
+                assert_eq!(contact_id, &hold_id);
+                assert_eq!(contact_id.as_str(), "latest");
+            }
+            other => panic!("unexpected contact {other:?}"),
+        },
+        other => panic!("unexpected start {other:?}"),
+    }
+    assert_eq!(boundaries, &boundaries_value);
+    assert_eq!(orientation(&after_boundaries), &orientation_value);
+    assert_eq!(
+        DeferredRevision::parse("latest"),
+        Err(DomainError::InvalidValue)
+    );
+    assert_eq!(
+        owner.get_current(session).expect("current"),
+        after_boundaries
+    );
+}
+
+#[test]
+fn protocol_deferred_latest_alias_rejections_preserve_state_and_consume_requests() {
+    fn send_raw(handler: &mut ProtocolHandler, request_id: u64, command: Value) -> (String, Value) {
+        let text =
+            json!({"type": "operation", "requestId": request_id, "command": command}).to_string();
+        let response = handler.handle(&text).expect("identified response");
+        let value: Value = serde_json::from_str(&response).expect("response JSON");
+        (text, value)
+    }
+
+    let mut handler = ProtocolHandler::new();
+    let create = serde_json::to_string(&OperationRequest::new(
+        RequestId::first(),
+        analysis::protocol::CommandDto::Create,
+    ))
+    .expect("create request");
+    assert!(handler.handle(&create).is_ok());
+    let (_, source) = send_raw(
+        &mut handler,
+        2,
+        json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": "source"}}),
+    );
+    assert_eq!(source["sessionRevision"], "2");
+    let (_, frame) = send_raw(
+        &mut handler,
+        3,
+        json!({"operation": "declare-frame", "sessionId": "1", "expectedRevision": "2", "input": {"sourceId": "1", "sourceSequence": "1", "timestampMicroseconds": "0", "width": 4, "height": 3}}),
+    );
+    assert_eq!(frame["sessionRevision"], "3");
+    let (_, observation) = send_raw(
+        &mut handler,
+        4,
+        json!({"operation": "declare-observation", "sessionId": "1", "expectedRevision": "3", "input": {"frameId": {"sourceId": "1", "sourceSequence": "1"}, "region": {"x": 0, "y": 0, "width": 1, "height": 1}}}),
+    );
+    assert_eq!(observation["sessionRevision"], "4");
+
+    let scene_latest = json!({"binding": "deferred", "sceneId": "latest", "revision": "rev-scene"});
+    let declared_orientation = json!({"status": "declared", "scene": scene_latest, "up": [0, 1, 0], "forward": [0, 0, 1], "origin": "user-declared"});
+    let (_, orientation_response) = send_raw(
+        &mut handler,
+        5,
+        json!({"operation": "set-orientation", "sessionId": "1", "expectedRevision": "4", "input": declared_orientation}),
+    );
+    assert_eq!(orientation_response["type"], "accepted");
+    assert_eq!(orientation_response["sessionRevision"], "5");
+    let orientation_declaration =
+        &orientation_response["result"]["snapshot"]["outputs"][1]["declaration"];
+    assert_eq!(orientation_declaration["kind"], "orientation");
+    assert_eq!(orientation_declaration["status"], "declared");
+    assert_eq!(orientation_declaration["scene"], scene_latest);
+
+    let route_latest = json!({"binding": "deferred", "routeId": "latest", "revision": "rev-route"});
+    let start_latest = json!({"status": "declared", "limbs": {"leftHand": [{"kind": "hold", "holdId": "latest"}], "rightHand": [{"kind": "off-wall"}], "leftFoot": [{"kind": "off-wall"}], "rightFoot": [{"kind": "off-wall"}]}});
+    let (_, route_response) = send_raw(
+        &mut handler,
+        6,
+        json!({"operation": "set-route-boundaries", "sessionId": "1", "expectedRevision": "5", "input": {"route": route_latest, "start": start_latest, "goal": {"status": "unresolved"}}}),
+    );
+    assert_eq!(route_response["type"], "accepted");
+    assert_eq!(route_response["sessionRevision"], "6");
+    let route_declaration = &route_response["result"]["snapshot"]["outputs"][5]["declaration"];
+    assert_eq!(route_declaration["kind"], "route-boundaries");
+    assert_eq!(route_declaration["route"], route_latest);
+    assert_eq!(route_declaration["start"], start_latest);
+
+    let before = handler.owner().get_current(session_id(1)).expect("state");
+    let scene_revision_latest =
+        json!({"binding": "deferred", "sceneId": "latest", "revision": "latest"});
+    let (invalid_scene_text, invalid_scene) = send_raw(
+        &mut handler,
+        7,
+        json!({"operation": "set-orientation", "sessionId": "1", "expectedRevision": "6", "input": {"status": "declared", "scene": scene_revision_latest, "up": [0, 1, 0], "forward": [0, 0, 1], "origin": "user-declared"}}),
+    );
+    assert_eq!(invalid_scene["type"], "rejected");
+    assert_eq!(invalid_scene["requestId"], 7);
+    assert_eq!(invalid_scene["code"], "invalid-value");
+    assert_eq!(invalid_scene["operation"], "set-orientation");
+    assert_eq!(invalid_scene["sessionId"], "1");
+    assert_eq!(invalid_scene["currentRevision"], "6");
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+    let duplicate_scene: RejectedResponse =
+        serde_json::from_str(&handler.handle(&invalid_scene_text).expect("duplicate"))
+            .expect("rejected");
+    assert_eq!(duplicate_scene.code, ErrorCode::DuplicateRequest);
+    assert_eq!(duplicate_scene.request_id.get(), 7);
+    assert_eq!(duplicate_scene.operation, None);
+    assert_eq!(duplicate_scene.session_id.as_deref(), Some("1"));
+    assert_eq!(duplicate_scene.current_revision.as_deref(), Some("6"));
+    let (_, stale_scene) = send_raw(
+        &mut handler,
+        5,
+        json!({"operation": "get-current", "sessionId": "1"}),
+    );
+    assert_eq!(stale_scene["code"], "stale-request");
+    assert_eq!(stale_scene["operation"], Value::Null);
+    assert_eq!(stale_scene["sessionId"], "1");
+    assert_eq!(stale_scene["currentRevision"], "6");
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+
+    let route_revision_latest =
+        json!({"binding": "deferred", "routeId": "latest", "revision": "latest"});
+    let (invalid_route_text, invalid_route) = send_raw(
+        &mut handler,
+        8,
+        json!({"operation": "set-route-boundaries", "sessionId": "1", "expectedRevision": "6", "input": {"route": route_revision_latest, "start": {"status": "unresolved"}, "goal": {"status": "unresolved"}}}),
+    );
+    assert_eq!(invalid_route["type"], "rejected");
+    assert_eq!(invalid_route["requestId"], 8);
+    assert_eq!(invalid_route["code"], "invalid-value");
+    assert_eq!(invalid_route["operation"], "set-route-boundaries");
+    assert_eq!(invalid_route["sessionId"], "1");
+    assert_eq!(invalid_route["currentRevision"], "6");
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+    let duplicate_route: RejectedResponse =
+        serde_json::from_str(&handler.handle(&invalid_route_text).expect("duplicate"))
+            .expect("rejected");
+    assert_eq!(duplicate_route.code, ErrorCode::DuplicateRequest);
+    assert_eq!(duplicate_route.request_id.get(), 8);
+    assert_eq!(duplicate_route.operation, None);
+    let (_, stale_route) = send_raw(
+        &mut handler,
+        7,
+        json!({"operation": "get-current", "sessionId": "1"}),
+    );
+    assert_eq!(stale_route["code"], "stale-request");
+    assert_eq!(stale_route["operation"], Value::Null);
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+
+    let (_, evidence_output) = send_raw(
+        &mut handler,
+        9,
+        json!({"operation": "get-output", "sessionId": "1", "revision": {"sessionId": "1", "kind": "evidence", "number": "4"}}),
+    );
+    assert_eq!(evidence_output["type"], "accepted");
+    assert_eq!(evidence_output["result"]["kind"], "output");
+    assert_eq!(
+        evidence_output["result"]["output"]["revision"]["number"],
+        "4"
+    );
+    assert_eq!(
+        handler.owner().get_current(session_id(1)).expect("state"),
+        before
+    );
+
+    let (_, gravity) = send_raw(
+        &mut handler,
+        10,
+        json!({"operation": "set-gravity", "sessionId": "1", "expectedRevision": "6", "input": {"status": "unknown"}}),
+    );
+    assert_eq!(gravity["type"], "accepted");
+    assert_eq!(gravity["sessionRevision"], "7");
+    assert_eq!(
+        gravity["result"]["snapshot"]["outputs"][2]["revision"]["number"],
+        "2"
+    );
+    assert_eq!(
+        gravity["result"]["snapshot"]["outputs"][0]["revision"]["number"],
+        "4"
+    );
+    assert_eq!(
+        gravity["result"]["snapshot"]["outputs"][1]["revision"]["number"],
+        "2"
+    );
+    assert_eq!(
+        gravity["result"]["snapshot"]["outputs"][5]["revision"]["number"],
+        "2"
+    );
+
+    let (_, next_observation) = send_raw(
+        &mut handler,
+        11,
+        json!({"operation": "declare-observation", "sessionId": "1", "expectedRevision": "7", "input": {"frameId": {"sourceId": "1", "sourceSequence": "1"}, "region": {"x": 0, "y": 0, "width": 1, "height": 1}}}),
+    );
+    assert_eq!(next_observation["type"], "accepted");
+    assert_eq!(next_observation["sessionRevision"], "8");
+    let observations =
+        &next_observation["result"]["snapshot"]["outputs"][0]["declaration"]["observations"];
+    assert_eq!(observations.as_array().expect("observations").len(), 2);
+    assert_eq!(observations[1]["observationId"], "2");
+    assert_eq!(
+        observations[1]["frameId"],
+        json!({"sourceId": "1", "sourceSequence": "1"})
+    );
+    assert_eq!(
+        observations[1]["region"],
+        json!({"x": 0, "y": 0, "width": 1, "height": 1})
+    );
+}
+
+#[test]
 fn protocol_decimal_error_mapping_and_wire_validation() {
     fn send_rejected(
         handler: &mut ProtocolHandler,

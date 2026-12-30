@@ -722,3 +722,138 @@ test("pipelined create and mutation without cached prior kind stay coherent and 
   expect(page.workers().length).toBe(1);
   expect(await worker.evaluate(() => self.name)).toBe("analysis");
 });
+
+test("latest opaque identifiers and exact revision alias errors preserve worker state", async ({ page }) => {
+  await installObserver(page);
+  const workerPromise = page.waitForEvent("worker");
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const outcome = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const created = await client.createSession();
+    const sessionId = created.snapshot.sessionId;
+    const orientation = await client.setOrientation(sessionId, "1", {
+      status: "declared",
+      scene: { binding: "deferred", sceneId: "latest", revision: "rev-scene" },
+      up: [0, 1, 0],
+      forward: [0, 0, 1],
+      origin: "user-declared",
+    });
+    const boundaries = await client.setRouteBoundaries(sessionId, orientation.snapshot.sessionRevision, {
+      route: { binding: "deferred", routeId: "latest", revision: "rev-route" },
+      start: {
+        status: "declared",
+        limbs: {
+          leftHand: [{ kind: "hold", holdId: "latest" }],
+          rightHand: [{ kind: "off-wall" }],
+          leftFoot: [{ kind: "off-wall" }],
+          rightFoot: [{ kind: "off-wall" }],
+        },
+      },
+      goal: { status: "unresolved" },
+    });
+    const before = JSON.stringify(boundaries.snapshot);
+    const rejected = [];
+    for (const operation of ["set-orientation", "set-route-boundaries"]) {
+      try {
+        if (operation === "set-orientation") {
+          await client.setOrientation(sessionId, boundaries.snapshot.sessionRevision, {
+            status: "declared",
+            scene: { binding: "deferred", sceneId: "latest", revision: "latest" },
+            up: [0, 1, 0],
+            forward: [0, 0, 1],
+            origin: "user-declared",
+          });
+        } else {
+          await client.setRouteBoundaries(sessionId, boundaries.snapshot.sessionRevision, {
+            route: { binding: "deferred", routeId: "latest", revision: "latest" },
+            start: { status: "unresolved" },
+            goal: { status: "unresolved" },
+          });
+        }
+      } catch (error) {
+        rejected.push({ operation, code: error.code, name: error.name });
+      }
+    }
+    const current = await client.getCurrent(sessionId);
+    const refreeze = (value) => {
+      if (value === null || typeof value !== "object") return true;
+      if (!Object.isFrozen(value)) return false;
+      return Object.values(value).every(refreeze);
+    };
+    return {
+      sessionId,
+      rejected,
+      before,
+      currentJson: JSON.stringify(current.snapshot),
+      cacheJson: JSON.stringify(client.currentSession),
+      orientation: boundaries.snapshot.outputs[1].declaration,
+      boundaries: boundaries.snapshot.outputs[5].declaration,
+      frozen: refreeze(boundaries),
+      readiness: client.readiness,
+    };
+  }, url);
+  const worker = await workerPromise;
+  assert.equal(outcome.sessionId, "1");
+  assert.deepEqual(outcome.rejected, [
+    { operation: "set-orientation", code: "invalid-value", name: "OperationRejectedError" },
+    { operation: "set-route-boundaries", code: "invalid-value", name: "OperationRejectedError" },
+  ]);
+  assert.deepEqual(outcome.orientation, {
+    kind: "orientation",
+    status: "declared",
+    scene: { binding: "deferred", sceneId: "latest", revision: "rev-scene" },
+    up: [0, 1, 0],
+    forward: [0, 0, 1],
+    origin: "user-declared",
+  });
+  assert.deepEqual(outcome.boundaries, {
+    kind: "route-boundaries",
+    route: { binding: "deferred", routeId: "latest", revision: "rev-route" },
+    start: {
+      status: "declared",
+      limbs: {
+        leftHand: [{ kind: "hold", holdId: "latest" }],
+        rightHand: [{ kind: "off-wall" }],
+        leftFoot: [{ kind: "off-wall" }],
+        rightFoot: [{ kind: "off-wall" }],
+      },
+    },
+    goal: { status: "unresolved" },
+  });
+  assert.equal(outcome.currentJson, outcome.before);
+  assert.equal(outcome.cacheJson, outcome.before);
+  assert.equal(outcome.frozen, true);
+  assert.equal(outcome.readiness, "ready");
+  const observed = await observation(page);
+  assert.equal(observed.workerConstructions, 1);
+  const rejectedResponses = observed.responses
+    .slice(1)
+    .map((text) => JSON.parse(text))
+    .filter((response) => response.type === "rejected");
+  assert.deepEqual(rejectedResponses.map((response) => ({
+    requestId: response.requestId,
+    operation: response.operation,
+    code: response.code,
+    sessionId: response.sessionId,
+    currentRevision: response.currentRevision,
+  })), [
+    {
+      requestId: 4,
+      operation: "set-orientation",
+      code: "invalid-value",
+      sessionId: "1",
+      currentRevision: "3",
+    },
+    {
+      requestId: 5,
+      operation: "set-route-boundaries",
+      code: "invalid-value",
+      sessionId: "1",
+      currentRevision: "3",
+    },
+  ]);
+  expect(page.workers().length).toBe(1);
+  expect(await worker.evaluate(() => self.name)).toBe("analysis");
+});

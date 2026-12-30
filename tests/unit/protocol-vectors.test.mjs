@@ -87,3 +87,171 @@ test("browser transport script responses decode strictly", () => {
     assert.equal(parseResponseText(step.responseText).type, "accepted", step.id);
   }
 });
+
+test("deferred latest vectors preserve opaque IDs and classify exact revision aliases", () => {
+  const positiveById = new Map(manifest.positiveRequests.map((vector) => [vector.id, vector]));
+  const sceneVector = positiveById.get("request-orientation-scene-id-latest");
+  const routeVector = positiveById.get("request-route-id-latest");
+  const holdVector = positiveById.get("request-hold-id-latest");
+  assert.ok(sceneVector);
+  assert.ok(routeVector);
+  assert.ok(holdVector);
+
+  const sceneRequest = JSON.parse(sceneVector.text);
+  assert.equal(validateRequestText(sceneVector.text).ok, true);
+  assert.equal(sceneRequest.command.operation, "set-orientation");
+  assert.equal(sceneRequest.command.sessionId, "1");
+  assert.equal(sceneRequest.command.expectedRevision, "1");
+  assert.deepEqual(sceneRequest.command.input.scene, {
+    binding: "deferred",
+    sceneId: "latest",
+    revision: "rev-scene",
+  });
+
+  const routeRequest = JSON.parse(routeVector.text);
+  assert.equal(validateRequestText(routeVector.text).ok, true);
+  assert.equal(routeRequest.command.operation, "set-route-boundaries");
+  assert.equal(routeRequest.command.sessionId, "1");
+  assert.equal(routeRequest.command.expectedRevision, "1");
+  assert.deepEqual(routeRequest.command.input.route, {
+    binding: "deferred",
+    routeId: "latest",
+    revision: "rev-route",
+  });
+
+  const holdRequest = JSON.parse(holdVector.text);
+  assert.equal(validateRequestText(holdVector.text).ok, true);
+  assert.equal(holdRequest.command.operation, "set-route-boundaries");
+  assert.equal(holdRequest.command.sessionId, "1");
+  assert.equal(holdRequest.command.expectedRevision, "1");
+  assert.deepEqual(holdRequest.command.input.route, {
+    binding: "deferred",
+    routeId: "route-1",
+    revision: "rev-route",
+  });
+  assert.deepEqual(holdRequest.command.input.start.limbs.leftHand, [
+    { kind: "hold", holdId: "latest" },
+  ]);
+
+  for (const [id, operation, revisionField] of [
+    ["negative-scene-revision-latest", "set-orientation", "scene"],
+    ["negative-route-revision-latest", "set-route-boundaries", "route"],
+  ]) {
+    const vector = manifest.negativeRequests.find((candidate) => candidate.id === id);
+    assert.ok(vector, id);
+    assert.equal(vector.expected.fatal, false);
+    assert.equal(vector.expected.code, "invalid-value");
+    const validation = validateRequestText(vector.text);
+    assert.deepEqual(validation, { ok: false, fatal: false, code: "invalid-value" });
+    const parsed = JSON.parse(vector.text);
+    assert.equal(parsed.command.operation, operation);
+    assert.equal(parsed.command.sessionId, "1");
+    assert.equal(parsed.command.expectedRevision, "1");
+    assert.equal(parsed.command.input[revisionField].revision, "latest");
+  }
+
+  const script = manifest.scripts.find((entry) => entry.name === "deferred-latest");
+  assert.ok(script);
+  assert.equal(script.steps.length, 9);
+  const steps = script.steps;
+  for (const index of [1, 2]) {
+    assert.deepEqual(validateRequestText(steps[index].requestText), {
+      ok: false,
+      fatal: false,
+      code: "invalid-value",
+    });
+    assert.equal(JSON.parse(steps[index].requestText).requestId, 2);
+  }
+  for (const index of [4, 5]) {
+    assert.deepEqual(validateRequestText(steps[index].requestText), {
+      ok: false,
+      fatal: false,
+      code: "invalid-value",
+    });
+    assert.equal(JSON.parse(steps[index].requestText).requestId, 3);
+  }
+  assert.equal(validateRequestText(steps[0].requestText).ok, true);
+  assert.equal(validateRequestText(steps[3].requestText).ok, true);
+  assert.equal(JSON.parse(steps[3].requestText).requestId, 1);
+  assert.equal(validateRequestText(steps[6].requestText).ok, true);
+  assert.equal(validateRequestText(steps[7].requestText).ok, true);
+  assert.equal(validateRequestText(steps[8].requestText).ok, true);
+  assert.equal(JSON.parse(steps[6].requestText).requestId, 4);
+  assert.equal(JSON.parse(steps[7].requestText).requestId, 5);
+  assert.equal(JSON.parse(steps[8].requestText).requestId, 6);
+
+  const responses = steps.map((step) => parseResponseText(step.responseText));
+  assert.deepEqual(responses.map((response) => response.type), [
+    "accepted",
+    "rejected",
+    "rejected",
+    "rejected",
+    "rejected",
+    "rejected",
+    "accepted",
+    "accepted",
+    "accepted",
+  ]);
+  const [
+    createResponse,
+    sceneRejected,
+    sceneDuplicate,
+    staleRejected,
+    routeRejected,
+    routeDuplicate,
+    sceneAccepted,
+    routeAccepted,
+    currentResponse,
+  ] = responses;
+  assert.equal(createResponse.requestId, 1);
+  assert.equal(createResponse.sessionRevision, "1");
+  for (const response of [sceneRejected, sceneDuplicate, staleRejected, routeRejected, routeDuplicate]) {
+    assert.equal(response.sessionId, "1");
+    assert.equal(response.currentRevision, "1");
+  }
+  assert.equal(sceneRejected.requestId, 2);
+  assert.equal(sceneRejected.code, "invalid-value");
+  assert.equal(sceneRejected.operation, "set-orientation");
+  assert.equal(sceneDuplicate.requestId, 2);
+  assert.equal(sceneDuplicate.code, "duplicate-request");
+  assert.equal(sceneDuplicate.operation, null);
+  assert.equal(staleRejected.requestId, 1);
+  assert.equal(staleRejected.code, "stale-request");
+  assert.equal(staleRejected.operation, null);
+  assert.equal(routeRejected.requestId, 3);
+  assert.equal(routeRejected.code, "invalid-value");
+  assert.equal(routeRejected.operation, "set-route-boundaries");
+  assert.equal(routeDuplicate.requestId, 3);
+  assert.equal(routeDuplicate.code, "duplicate-request");
+  assert.equal(routeDuplicate.operation, null);
+
+  assert.equal(sceneAccepted.requestId, 4);
+  assert.equal(sceneAccepted.operation, "set-orientation");
+  assert.equal(sceneAccepted.sessionRevision, "2");
+  const sceneDeclaration = sceneAccepted.result.snapshot.outputs[1].declaration;
+  assert.deepEqual(sceneDeclaration.scene, {
+    binding: "deferred",
+    sceneId: "latest",
+    revision: "rev-scene",
+  });
+  assert.equal(routeAccepted.requestId, 5);
+  assert.equal(routeAccepted.operation, "set-route-boundaries");
+  assert.equal(routeAccepted.sessionRevision, "3");
+  const boundaries = routeAccepted.result.snapshot.outputs[5].declaration;
+  assert.deepEqual(boundaries.route, {
+    binding: "deferred",
+    routeId: "latest",
+    revision: "rev-route",
+  });
+  assert.deepEqual(boundaries.start, {
+    status: "declared",
+    limbs: {
+      leftHand: [{ kind: "hold", holdId: "latest" }],
+      rightHand: [{ kind: "off-wall" }],
+      leftFoot: [{ kind: "off-wall" }],
+      rightFoot: [{ kind: "off-wall" }],
+    },
+  });
+  assert.equal(currentResponse.requestId, 6);
+  assert.deepEqual(currentResponse.result.snapshot, routeAccepted.result.snapshot);
+});
