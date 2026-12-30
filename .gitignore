@@ -1,0 +1,5 @@
+/.pi/
+/build/
+/node_modules/
+/.vite/
+*.mp4

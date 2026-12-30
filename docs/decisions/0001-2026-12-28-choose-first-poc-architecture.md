@@ -2,7 +2,7 @@
 
 ## Context and Problem Statement
 
-Betabreaker needs a first proof of concept (POC) that connects video-frame
+betabreaker needs a first proof of concept (POC) that connects video-frame
 ingestion, wall reconstruction, hold and route recognition, and basic beta
 generation.
 The initial video shows a static indoor bouldering wall containing multiple

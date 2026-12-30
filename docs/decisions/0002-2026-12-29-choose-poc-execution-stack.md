@@ -27,7 +27,7 @@ video is being processed. A library that only produces a final model after
 receiving an entire fixed photo set is not by itself an incremental scan
 session. The implementation must also distinguish the implementation-specific
 point and feature indices from the observable hold and route identities owned
-by Betabreaker.
+by betabreaker.
 
 ## Decision
 
