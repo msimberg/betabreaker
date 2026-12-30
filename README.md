@@ -1,8 +1,28 @@
-# Betabreaker
+# betabreaker
 
-Betabreaker has a browser shell with one Rust analysis owner in a dedicated Web
-Worker. The owner creates and disposes empty analysis sessions. Later analysis
-operations are outside the current implementation.
+betabreaker is a browser application for analyzing bouldering video.
+It turns video into a 3D model of a wall and its routes, plans climbing
+movements and assesses route difficulty. It also keeps a history of attempts
+and tailors analysis to individual climbers. Processing runs locally.
+
+The first proof of concept (POC) covers a selected local video of a static
+indoor bouldering wall. It exposes incomplete 3D scene snapshots during
+processing, identifies holds and routes, accepts user corrections and creates
+bounded four-limb quasi-static beta plans.
+
+The current implementation is a browser shell with one Rust analysis owner
+compiled to WebAssembly (WASM) in a dedicated Web Worker. It creates and
+disposes empty analysis sessions. Video analysis is not implemented yet.
+
+## Documentation
+
+- [Climbing research](docs/research/literature.md): climbing vision,
+  biomechanics, grading and beta planning.
+- [Technology research](docs/research/technology.md): implementation
+  technologies, licences and measured capabilities.
+- [Architecture](docs/architecture.md): the implemented system.
+- [Architecture decisions](docs/decisions/README.md): choices and their
+  rationale.
 
 ## Setup
 
@@ -79,5 +99,4 @@ Application source is in `app/`, Rust crates are in `crates/`, and tests are in
 browser-test output go below `build/`. Dependencies go in `node_modules/`.
 Git ignores these generated and installed paths.
 
-`docs/architecture.md` describes the implemented boundaries.
 `docs/dependencies.md` records package evidence and delivered notices.
