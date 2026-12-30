@@ -85,7 +85,7 @@ test("controls suppress duplicate submission while Rust work is pending", async 
   await worker.evaluate(() => {
     const postMessage = self.postMessage.bind(self);
     self.postMessage = (message) => {
-      if (message.type === "created") {
+      if (typeof message === "string" && message.includes('"type":"accepted"')) {
         setTimeout(() => postMessage(message), 200);
       } else {
         postMessage(message);
@@ -187,22 +187,27 @@ test("the real adapter returns every expected code and stays usable", async ({ p
       }
     };
 
-    const noSession = await capture(client.disposeSession("1"));
-    const firstId = await client.createSession();
-    const invalidId = await capture(client.disposeSession("not-a-number"));
-    const disposedAfterInvalid = await capture(client.disposeSession(firstId));
+    const noSession = await capture(client.disposeSession("1", "1"));
+    const created = await client.createSession();
+    const firstId = created.snapshot.sessionId;
+    const firstRevision = created.snapshot.sessionRevision;
+    const invalidId = await capture(client.disposeSession("not-a-number", firstRevision));
+    const disposedAfterInvalid = await capture(client.disposeSession(firstId, firstRevision));
 
-    const secondId = await client.createSession();
-    const mismatch = await capture(client.disposeSession("0"));
-    const disposedAfterMismatch = await capture(client.disposeSession(secondId));
+    const second = await client.createSession();
+    const secondId = second.snapshot.sessionId;
+    const mismatch = await capture(client.disposeSession("999", firstRevision));
+    const disposedAfterMismatch = await capture(client.disposeSession(secondId, second.snapshot.sessionRevision));
 
-    const thirdId = await client.createSession();
+    const third = await client.createSession();
+    const thirdId = third.snapshot.sessionId;
     const duplicate = await capture(client.createSession());
-    const disposedAfterDuplicate = await capture(client.disposeSession(thirdId));
+    const disposedAfterDuplicate = await capture(client.disposeSession(thirdId, third.snapshot.sessionRevision));
 
-    const fourthId = await client.createSession();
-    const malformed = await capture(client.disposeSession(null));
-    const disposedAfterMalformed = await capture(client.disposeSession(fourthId));
+    const fourth = await client.createSession();
+    const fourthId = fourth.snapshot.sessionId;
+    const malformed = await capture(client.disposeSession(null, fourth.snapshot.sessionRevision));
+    const disposedAfterMalformed = await capture(client.disposeSession(fourthId, fourth.snapshot.sessionRevision));
 
     return {
       noSession,
@@ -223,11 +228,11 @@ test("the real adapter returns every expected code and stays usable", async ({ p
   expect(results.invalidId.code).toBe("invalid-session-id");
   expect(results.mismatch.code).toBe("session-mismatch");
   expect(results.duplicate.code).toBe("session-exists");
-  expect(results.malformed.code).toBe("worker-error");
-  expect(results.disposedAfterInvalid).toEqual({});
-  expect(results.disposedAfterMismatch).toEqual({});
-  expect(results.disposedAfterDuplicate).toEqual({});
-  expect(results.disposedAfterMalformed).toEqual({});
+  expect(results.malformed.code).toBe("invalid-request");
+  expect(results.disposedAfterInvalid.value).toMatchObject({ kind: "disposed" });
+  expect(results.disposedAfterMismatch.value).toMatchObject({ kind: "disposed" });
+  expect(results.disposedAfterDuplicate.value).toMatchObject({ kind: "disposed" });
+  expect(results.disposedAfterMalformed.value).toMatchObject({ kind: "disposed" });
   expect(results.secondId).not.toBe(results.firstId);
   await expect(page.locator("#status")).not.toHaveAttribute("data-state", "fatal-runtime");
 });

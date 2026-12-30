@@ -12,6 +12,7 @@ const createButton = requiredElement<HTMLButtonElement>("create");
 const disposeButton = requiredElement<HTMLButtonElement>("dispose");
 
 let currentSessionId: string | null = null;
+let currentRevision: string | null = null;
 let operationPending = false;
 let terminal = false;
 let hostReady = false;
@@ -26,23 +27,28 @@ export const analysisClient = new AnalysisClient(new Worker(new URL("./worker.ts
   },
   onFatalError(error) {
     currentSessionId = null;
+    currentRevision = null;
     showTerminalError("fatal-runtime", `Fatal runtime error: ${error.message}`);
   },
 });
 createButton.addEventListener("click", () => {
   void runOperation(async () => {
-    currentSessionId = await analysisClient.createSession();
+    const result = await analysisClient.createSession();
+    currentSessionId = result.snapshot.sessionId;
+    currentRevision = result.snapshot.sessionRevision;
   });
 });
 
 disposeButton.addEventListener("click", () => {
-  if (currentSessionId === null) {
+  if (currentSessionId === null || currentRevision === null) {
     return;
   }
   const sessionId = currentSessionId;
+  const expectedRevision = currentRevision;
   void runOperation(async () => {
-    await analysisClient.disposeSession(sessionId);
+    await analysisClient.disposeSession(sessionId, expectedRevision);
     currentSessionId = null;
+    currentRevision = null;
   });
 });
 
@@ -93,6 +99,7 @@ async function runOperation(operation: () => Promise<void>): Promise<void> {
     } else {
       if (error instanceof ClientClosedError) {
         currentSessionId = null;
+        currentRevision = null;
       }
       showTerminalError(
         error instanceof ClientClosedError ? "closed" : "operation-unavailable",
@@ -137,9 +144,12 @@ function render(): void {
     ? "No session"
     : `Session ID: ${currentSessionId}`;
   createButton.disabled = terminal || operationPending || !hostReady;
-  disposeButton.disabled = terminal || operationPending || currentSessionId === null;
+  disposeButton.disabled = terminal
+    || operationPending
+    || !hostReady
+    || currentSessionId === null
+    || currentRevision === null;
 }
-
 
 function requiredElement<ElementType extends HTMLElement>(id: string): ElementType {
   const element = document.getElementById(id);
