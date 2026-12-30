@@ -666,3 +666,59 @@ test("disposed session retained output keeps every nested declaration field insp
   });
   expect(page.workers().length).toBe(1);
 });
+
+test("pipelined create and mutation without cached prior kind stay coherent and keep worker alive", async ({ page }) => {
+  await installObserver(page);
+  const workerPromise = page.waitForEvent("worker");
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const outcome = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const createdPromise = client.createSession();
+    const declaredPromise = client.declareSource("1", "1", {
+      kind: "synthetic",
+      name: "pipelined-source",
+    });
+    const [created, declared] = await Promise.all([createdPromise, declaredPromise]);
+    const current = await client.getCurrent(created.snapshot.sessionId);
+    const refreeze = (value) => {
+      if (value === null || typeof value !== "object") return true;
+      if (!Object.isFrozen(value)) return false;
+      return Object.values(value).every(refreeze);
+    };
+    return {
+      sessionId: created.snapshot.sessionId,
+      declaredKind: declared.kind,
+      declaredChange: declared.change,
+      declaredRevision: declared.snapshot.sessionRevision,
+      evidenceRevision: declared.snapshot.outputs[0].revision.number,
+      sourceName: declared.snapshot.outputs[0].declaration.sources[0].name,
+      declaredJson: JSON.stringify(declared.snapshot),
+      currentJson: JSON.stringify(current.snapshot),
+      cachedJson: JSON.stringify(client.currentSession),
+      frozen: refreeze(declared),
+      readiness: client.readiness,
+    };
+  }, url);
+  const worker = await workerPromise;
+  assert.equal(outcome.sessionId, "1");
+  assert.equal(outcome.declaredKind, "changed");
+  assert.equal(outcome.declaredChange, "evidence");
+  assert.equal(outcome.declaredRevision, "2");
+  assert.equal(outcome.evidenceRevision, "2");
+  assert.equal(outcome.sourceName, "pipelined-source");
+  assert.equal(outcome.currentJson, outcome.declaredJson);
+  assert.equal(outcome.cachedJson, outcome.declaredJson);
+  assert.equal(outcome.frozen, true);
+  assert.equal(outcome.readiness, "ready");
+  const observed = await observation(page);
+  assert.equal(observed.workerConstructions, 1);
+  const requests = observed.requests.map((text) => JSON.parse(text));
+  assert.deepEqual(requests.map((request) => request.requestId), [1, 2, 3]);
+  const responses = observed.responses.slice(1).map((text) => JSON.parse(text));
+  assert.deepEqual(responses.map((response) => response.type), ["accepted", "accepted", "accepted"]);
+  assert.deepEqual(responses.map((response) => response.requestId), [1, 2, 3]);
+  expect(page.workers().length).toBe(1);
+  expect(await worker.evaluate(() => self.name)).toBe("analysis");
+});

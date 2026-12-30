@@ -772,7 +772,6 @@ export class AnalysisClient {
           pending.sessionId === null
           || pending.affectedKind === null
           || pending.expectedRevision === null
-          || pending.expectedNextKind === null
           || result.change !== pending.affectedKind
           || response.sessionId !== pending.sessionId
           || result.snapshot.sessionId !== pending.sessionId
@@ -791,7 +790,8 @@ export class AnalysisClient {
         );
         if (
           affected === undefined
-          || BigInt(affected.revision.number) !== pending.expectedNextKind
+          || (pending.expectedNextKind !== null
+            && BigInt(affected.revision.number) !== pending.expectedNextKind)
         ) {
           return "The changed output kind revision does not match the request";
         }

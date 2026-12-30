@@ -677,3 +677,92 @@ test("wrong expected revision at global ceiling keeps cache and consumes no loca
   await disposed;
   assert.equal(context.client.currentSession, null);
 });
+
+test("pipelined mutation without cached prior kind resolves and installs complete snapshot", async () => {
+  const context = harness();
+  await startReady(context);
+  const created = context.client.createSession();
+  const declared = context.client.declareSource("1", "1", { kind: "synthetic", name: "source" });
+  assert.deepEqual(context.worker.parsedMessages().map((message) => message.requestId), [1, 2]);
+  context.worker.respond(acceptedCreate(1, "1"));
+  await created;
+  const declaration = {
+    kind: "evidence",
+    sources: [{ sourceId: "1", kind: "synthetic", name: "source" }],
+    frames: [],
+    observations: [],
+  };
+  context.worker.respond(acceptedChanged(2, "declare-source", "1", "2", "evidence", 1, declaration));
+  const result = await declared;
+  assert.equal(result.kind, "changed");
+  assert.equal(result.change, "evidence");
+  assert.equal(result.snapshot.sessionRevision, "2");
+  assert.equal(result.snapshot.outputs[0].revision.number, "2");
+  assert.deepEqual(result.snapshot.outputs[0].declaration, declaration);
+  assert.equal(context.client.readiness, "ready");
+  assert.equal(context.client.currentSession.sessionRevision, "2");
+  assert.equal(JSON.stringify(context.client.currentSession), JSON.stringify(result.snapshot));
+  assert.equal(Object.isFrozen(result), true);
+  assert.equal(context.worker.terminations, 0);
+  assert.deepEqual(context.fatalErrors, []);
+});
+
+test("pipelined mutation still rejects wrong change kind or revision as fatal", async () => {
+  const declaration = {
+    kind: "evidence",
+    sources: [{ sourceId: "1", kind: "synthetic", name: "source" }],
+    frames: [],
+    observations: [],
+  };
+  for (const makeResponse of [
+    (requestId) => acceptedChanged(requestId, "declare-source", "1", "2", "gravity", 1),
+    (requestId) => acceptedChanged(requestId, "declare-source", "1", "3", "evidence", 1, declaration),
+    (requestId) => ({
+      ...acceptedChanged(requestId, "declare-source", "1", "2", "evidence", 1, declaration),
+      sessionId: "2",
+    }),
+  ]) {
+    const context = harness();
+    await startReady(context);
+    const created = context.client.createSession();
+    const declared = context.client.declareSource("1", "1", { kind: "synthetic", name: "source" });
+    context.worker.respond(acceptedCreate(1, "1"));
+    await created;
+    const rejection = assert.rejects(declared, WorkerProtocolError);
+    context.worker.respond(makeResponse(2));
+    await rejection;
+    assertTerminal(context, "runtime");
+  }
+});
+
+test("pipelined accepted mutation after replacement resolves without changing new cache", async () => {
+  const context = harness();
+  await startReady(context);
+  const created = context.client.createSession();
+  const declared = context.client.declareSource("1", "1", { kind: "synthetic", name: "source" });
+  context.worker.respond(acceptedCreate(1, "1"));
+  await created;
+  const replaced = context.client.replaceSession("1", "1");
+  context.worker.respond(acceptedReplace(3, "1", "2"));
+  await replaced;
+  const declaration = {
+    kind: "evidence",
+    sources: [{ sourceId: "1", kind: "synthetic", name: "source" }],
+    frames: [],
+    observations: [],
+  };
+  context.worker.respond(acceptedChanged(2, "declare-source", "1", "2", "evidence", 1, declaration));
+  const historical = await declared;
+  assert.equal(historical.snapshot.sessionId, "1");
+  assert.equal(historical.snapshot.sessionRevision, "2");
+  assert.deepEqual(historical.snapshot.outputs[0].declaration, declaration);
+  assert.equal(context.client.currentSession.sessionId, "2");
+  assert.equal(context.client.currentSession.sessionRevision, "1");
+  assert.deepEqual(
+    context.client.currentSession.outputs.map((output) => output.revision.number),
+    ["1", "1", "1", "1", "1", "1"],
+  );
+  assert.equal(context.client.readiness, "ready");
+  assert.equal(context.worker.terminations, 0);
+  assert.deepEqual(context.fatalErrors, []);
+});

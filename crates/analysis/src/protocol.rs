@@ -2411,4 +2411,43 @@ mod tests {
             Err(DomainError::NoActiveSession)
         );
     }
+
+    #[test]
+    fn pipelined_create_and_declare_are_authoritatively_accepted() {
+        let mut handler = ProtocolHandler::new();
+        let create = r#"{"type":"operation","requestId":1,"command":{"operation":"create"}}"#;
+        let declare = r#"{"type":"operation","requestId":2,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"source"}}}"#;
+        let create_response = handler.handle(create).expect("create accepted");
+        let create_parsed: AcceptedResponse =
+            serde_json::from_str(&create_response).expect("create JSON");
+        assert_eq!(create_parsed.request_id.get(), 1);
+        assert_eq!(create_parsed.session_revision, "1");
+        let declare_response = handler.handle(declare).expect("pipelined declare accepted");
+        let declare_parsed: AcceptedResponse =
+            serde_json::from_str(&declare_response).expect("declare JSON");
+        assert_eq!(declare_parsed.request_id.get(), 2);
+        assert_eq!(declare_parsed.operation, Operation::DeclareSource);
+        assert_eq!(declare_parsed.session_revision, "2");
+        match declare_parsed.result {
+            ResultDto::Changed { change, snapshot } => {
+                assert_eq!(change, DeclarationKindDto::Evidence);
+                assert_eq!(snapshot.session_revision, "2");
+                assert_eq!(snapshot.outputs[0].revision.number, "2");
+                assert_eq!(
+                    snapshot.outputs[0].parent.as_ref().expect("parent").number,
+                    "1"
+                );
+                match &snapshot.outputs[0].declaration {
+                    DeclarationDto::Evidence { sources, .. } => {
+                        assert_eq!(sources.len(), 1);
+                        assert_eq!(sources[0].source_id, "1");
+                        assert_eq!(sources[0].kind, SourceKindDto::Synthetic);
+                        assert_eq!(sources[0].name, "source");
+                    }
+                    other => panic!("unexpected declaration {other:?}"),
+                }
+            }
+            other => panic!("unexpected result {other:?}"),
+        }
+    }
 }
