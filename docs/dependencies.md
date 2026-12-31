@@ -98,20 +98,46 @@ file with distributions of the generated application.
 
 The pre-change artifact was built from main
 `5ba826bba831858e6b95191d8bbec74c22d280b4` after `npm run clean && npm run
-build`. The post-change artifact was built from the integrated implementation
-with `npm run build` using the same pinned toolchain (rustc 1.99.1, Cargo
-1.99.0, wasm-bindgen 0.2.130, Node 24.22.3, Vite 7.3.8, release profile with
-`panic = "abort"` and `--locked --target wasm32-unknown-unknown`).
+build`. The current post-change artifact was produced from the clean
+`npm run check` build pipeline (`npm run clean` followed by the `npm run build`
+steps) using the same pinned toolchain (rustc 1.99.1, Cargo 1.99.0,
+wasm-bindgen 0.2.130, Node 24.22.3, Vite 7.3.8, release profile with
+`panic = "abort"` and `--locked --target wasm32-unknown-unknown`). The current
+build files are newer than the measured runtime source files and match the
+successful full-check build output.
 
-| Artifact set | Pre-change bytes | Post-change bytes |
+| `build/web/` artifact file | Pre-change bytes | Current bytes |
 | --- | --- | --- |
 | `analysis_bg.wasm` | 27454 | 299120 |
-| Complete `build/web/` file set | 46902 | 344153 |
+| `analysis_bg.wasm.d.ts` | 762 | 693 |
+| `analysis.d.ts` | 1907 | 1814 |
+| `analysis.js` | 8714 | 8528 |
+| `index.html` | 650 | 650 |
+| `assets/main-pR64zFwp.js` / `assets/main-BK_0e3gJ.js` | 6319 | 31674 |
+| `assets/worker-Cjx_w2dN.js` / `assets/worker-CnFt7lf-.js` | 1096 | 3561 |
+| Complete `build/web/` file set | 46902 | 346040 |
+
+The generated files copied from `build/wasm/` are `analysis_bg.wasm` (299120
+bytes), `analysis_bg.wasm.d.ts` (693 bytes), `analysis.d.ts` (1814 bytes) and
+`analysis.js` (8528 bytes). The current complete `build/web/` set therefore
+contains only those four files, `index.html` and the two hashed JavaScript
+assets listed above.
+
+The current `analysis_bg.wasm` SHA-256 is
+`6c44efc9c9c5b29f5387913408deadaedac99ca6c12814dc79977a26c6643ebc`, which
+matches the previously verified post-change WASM artifact. The generated
+bindings and worker asset are also unchanged in size from that measurement.
+The earlier documented complete `build/web/` total of 344153 bytes was taken
+before the TypeScript correlation fallback and Unicode validation changes. The
+current total is 1887 bytes larger than that earlier post-change measurement,
+and the whole difference is in the hashed main client bundle
+(`assets/main-BK_0e3gJ.js`), not in the Rust/WASM artifact.
 
 The increase reflects the domain model, canonical JSON protocol, validation,
-generated schema strings, and serialization codec in the WASM and bundled
-client. These are raw file-size measurements for equivalent clean builds, not
-memory, latency, throughput, or workload-fit claims.
+generated schema strings, serialization codec and current client validation in
+the WASM and bundled client. These are raw file-size measurements for
+equivalent clean builds, not memory, latency, throughput, or workload-fit
+claims.
 
 ## Ordinary Cargo build dependencies
 
