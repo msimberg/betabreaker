@@ -766,3 +766,33 @@ test("pipelined accepted mutation after replacement resolves without changing ne
   assert.equal(context.worker.terminations, 0);
   assert.deepEqual(context.fatalErrors, []);
 });
+
+
+test("client API rejects unpaired surrogate source names before posting and follows fatal cleanup", async () => {
+  for (const name of ["\uD800", "\uDC00", "ok\uD800bad", "ok\uDC00bad"]) {
+    const context = harness();
+    await startReady(context);
+    const created = context.client.createSession();
+    context.worker.respond(acceptedCreate(1, "1"));
+    await created;
+    const other = context.client.getCurrent("1");
+    const messagesBefore = context.worker.messages.length;
+    const pending = context.client.declareSource("1", "1", { kind: "synthetic", name });
+    await assert.rejects(
+      pending,
+      (error) => error instanceof TypeError
+        && /invalid-request: request contains an unpaired UTF-16 surrogate/.test(error.message),
+    );
+    await assert.rejects(
+      other,
+      (error) => error instanceof TypeError
+        && /invalid-request: request contains an unpaired UTF-16 surrogate/.test(error.message),
+    );
+    assert.equal(context.worker.messages.length, messagesBefore);
+    assert.equal(context.worker.terminations, 1);
+    assert.equal(context.client.readiness, "closed");
+    assert.equal(context.client.currentSession, null);
+    assert.equal(context.worker.listenerCount(), 0);
+    assert.equal(context.fatalErrors.length, 1);
+  }
+});

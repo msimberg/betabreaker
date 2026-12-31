@@ -65,6 +65,19 @@ async function installObserver(page) {
                         /"sceneUnitsPerNominalUnit":-?[0-9.eE+]+/,
                         `"sceneUnitsPerNominalUnit":${negative ? "-" : ""}1e400`,
                       );
+                    } else if (
+                      observation.mode === "lone-high-surrogate"
+                      || observation.mode === "lone-low-surrogate"
+                      || observation.mode === "surrogate-pair-escape"
+                    ) {
+                      const mode = observation.mode;
+                      observation.mode = "normal";
+                      const name = mode === "lone-high-surrogate"
+                        ? '"name":"ok\\ud800bad"'
+                        : mode === "lone-low-surrogate"
+                          ? '"name":"ok\\udc00bad"'
+                          : '"name":"ok\\ud83d\\ude00岩"';
+                      outgoing = message.replace(/"name":"[^"]*"/, name);
                     } else if (observation.mode === "missing-request-id") {
                       observation.mode = "normal";
                       const value = JSON.parse(message);
@@ -856,4 +869,225 @@ test("latest opaque identifiers and exact revision alias errors preserve worker 
   ]);
   expect(page.workers().length).toBe(1);
   expect(await worker.evaluate(() => self.name)).toBe("analysis");
+});
+
+test("source names preserve international text and byte boundaries while invalid names stay nonfatal", async ({ page }) => {
+  await installObserver(page);
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const outcome = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const created = await client.createSession();
+    const sessionId = created.snapshot.sessionId;
+    const international = "sanctuary-岩-é-😀";
+    const twoByte = "é".repeat(128);
+    const fourByte = "😀".repeat(64);
+    const accepted = [];
+    let lastSnapshot = created.snapshot;
+    let revision = created.snapshot.sessionRevision;
+    for (const name of [international, twoByte, fourByte]) {
+      const result = await client.declareSource(sessionId, revision, { kind: "synthetic", name });
+      lastSnapshot = result.snapshot;
+      revision = lastSnapshot.sessionRevision;
+      accepted.push(lastSnapshot.outputs[0].declaration.sources.at(-1));
+    }
+    const before = JSON.stringify(lastSnapshot);
+    const rejected = [];
+    for (const name of ["", `${twoByte}a`, `${fourByte}a`, 7]) {
+      try {
+        await client.declareSource(sessionId, revision, { kind: "synthetic", name });
+      } catch (error) {
+        rejected.push({ code: error.code, name: error.name });
+      }
+    }
+    const current = await client.getCurrent(sessionId);
+    return {
+      sessionId,
+      accepted,
+      acceptedNames: current.snapshot.outputs[0].declaration.sources.map((source) => source.name),
+      before,
+      currentJson: JSON.stringify(current.snapshot),
+      cacheJson: JSON.stringify(client.currentSession),
+      rejected,
+      readiness: client.readiness,
+      revision,
+    };
+  }, url);
+  assert.equal(outcome.sessionId, "1");
+  assert.deepEqual(outcome.accepted, [
+    { sourceId: "1", kind: "synthetic", name: "sanctuary-岩-é-😀" },
+    { sourceId: "2", kind: "synthetic", name: "é".repeat(128) },
+    { sourceId: "3", kind: "synthetic", name: "😀".repeat(64) },
+  ]);
+  assert.deepEqual(outcome.acceptedNames, [
+    "sanctuary-岩-é-😀",
+    "é".repeat(128),
+    "😀".repeat(64),
+  ]);
+  assert.deepEqual(outcome.rejected, [
+    { code: "invalid-value", name: "OperationRejectedError" },
+    { code: "invalid-value", name: "OperationRejectedError" },
+    { code: "invalid-value", name: "OperationRejectedError" },
+    { code: "invalid-request", name: "OperationRejectedError" },
+  ]);
+  assert.equal(outcome.revision, "4");
+  assert.equal(outcome.currentJson, outcome.before);
+  assert.equal(outcome.cacheJson, outcome.before);
+  assert.equal(outcome.readiness, "ready");
+  const observed = await observation(page);
+  assert.equal(observed.workerConstructions, 1);
+  const rejectedResponses = observed.responses
+    .slice(1)
+    .map((text) => JSON.parse(text))
+    .filter((response) => response.type === "rejected");
+  assert.deepEqual(
+    rejectedResponses.map((response) => ({
+      operation: response.operation,
+      code: response.code,
+      sessionId: response.sessionId,
+      currentRevision: response.currentRevision,
+    })),
+    [
+      { operation: "declare-source", code: "invalid-value", sessionId: "1", currentRevision: "4" },
+      { operation: "declare-source", code: "invalid-value", sessionId: "1", currentRevision: "4" },
+      { operation: "declare-source", code: "invalid-value", sessionId: "1", currentRevision: "4" },
+      { operation: "declare-source", code: "invalid-request", sessionId: "1", currentRevision: "4" },
+    ],
+  );
+  expect(page.workers().length).toBe(1);
+});
+
+for (const label of ["lone-high", "lone-low", "continuation"]) {
+  test(`client API rejects ${label} source name before posting and follows fatal cleanup`, async ({ page }) => {
+    await installObserver(page);
+    const workerPromise = page.waitForEvent("worker");
+    await page.goto("/");
+    await expect(page.locator("#status")).toHaveText("Ready");
+    const url = await entryModuleUrl(page);
+    const worker = await workerPromise;
+    const workerClosed = new Promise((resolve) => worker.once("close", resolve));
+    const outcome = await page.evaluate(async ({ moduleUrl, label }) => {
+      const { analysisClient: client } = await import(moduleUrl);
+      const created = await client.createSession();
+      const badName = label === "lone-high" ? "\uD800" : label === "lone-low" ? "\uDC00" : "ok\uD800bad";
+      let pendingName = null;
+      let pendingMessage = null;
+      try {
+        await client.declareSource(created.snapshot.sessionId, created.snapshot.sessionRevision, {
+          kind: "synthetic",
+          name: badName,
+        });
+      } catch (error) {
+        pendingName = error.name;
+        pendingMessage = error.message;
+      }
+      return {
+        pendingName,
+        pendingMessage,
+        readiness: client.readiness,
+        cached: client.currentSession,
+        state: document.querySelector("#status").dataset.state,
+        sessionText: document.querySelector("#session").textContent,
+      };
+    }, { moduleUrl: url, label });
+    await workerClosed;
+    assert.equal(outcome.readiness, "closed");
+    assert.equal(outcome.cached, null);
+    assert.equal(outcome.state, "fatal-runtime");
+    assert.equal(outcome.sessionText, "No session");
+    assert.equal(outcome.pendingName, "TypeError");
+    assert.match(outcome.pendingMessage, /invalid-request: request contains an unpaired UTF-16 surrogate/);
+    const observed = await observation(page);
+    assert.equal(observed.workerConstructions, 1);
+    assert.equal(observed.requests.length, 1);
+    assert.equal(observed.responses.length, 2);
+    assert.equal(JSON.parse(observed.responses[1]).type, "accepted");
+    expect(page.workers().length).toBe(0);
+  });
+}
+
+for (const mode of ["lone-high-surrogate", "lone-low-surrogate"]) {
+  test(`raw JSON ${mode} source name reaches real worker as fatal invalid-request`, async ({ page }) => {
+    await installObserver(page);
+    const workerPromise = page.waitForEvent("worker");
+    await page.goto("/");
+    await expect(page.locator("#status")).toHaveText("Ready");
+    const url = await entryModuleUrl(page);
+    const worker = await workerPromise;
+    const workerClosed = new Promise((resolve) => worker.once("close", resolve));
+    const outcome = await page.evaluate(async ({ moduleUrl, mode }) => {
+      const { analysisClient: client } = await import(moduleUrl);
+      const created = await client.createSession();
+      globalThis.__protocolObservation.mode = mode;
+      let pendingName = null;
+      let pendingMessage = null;
+      try {
+        await client.declareSource(created.snapshot.sessionId, created.snapshot.sessionRevision, {
+          kind: "synthetic",
+          name: "raw-source",
+        });
+      } catch (error) {
+        pendingName = error.name;
+        pendingMessage = error.message;
+      }
+      return {
+        pendingName,
+        pendingMessage,
+        readiness: client.readiness,
+        cached: client.currentSession,
+        state: document.querySelector("#status").dataset.state,
+        sessionText: document.querySelector("#session").textContent,
+      };
+    }, { moduleUrl: url, mode });
+    await workerClosed;
+    assert.equal(outcome.readiness, "closed");
+    assert.equal(outcome.cached, null);
+    assert.equal(outcome.state, "fatal-runtime");
+    assert.equal(outcome.sessionText, "No session");
+    assert.match(outcome.pendingName, /Error/);
+    assert.notEqual(outcome.pendingName, "OperationRejectedError");
+    assert.match(outcome.pendingMessage, /invalid-request/);
+    const observed = await observation(page);
+    assert.equal(observed.workerConstructions, 1);
+    assert.equal(observed.requests.length, 2);
+    assert.equal(observed.responses.length, 2);
+    assert.equal(JSON.parse(observed.responses[1]).type, "accepted");
+    assert.equal(observed.responses.some((text) => JSON.parse(text).type === "rejected"), false);
+    expect(page.workers().length).toBe(0);
+  });
+}
+
+test("raw JSON surrogate pair escape preserves astral source name through real worker", async ({ page }) => {
+  await installObserver(page);
+  const workerPromise = page.waitForEvent("worker");
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText("Ready");
+  const url = await entryModuleUrl(page);
+  const outcome = await page.evaluate(async (moduleUrl) => {
+    const { analysisClient: client } = await import(moduleUrl);
+    const created = await client.createSession();
+    globalThis.__protocolObservation.mode = "surrogate-pair-escape";
+    const declared = await client.declareSource(
+      created.snapshot.sessionId,
+      created.snapshot.sessionRevision,
+      { kind: "synthetic", name: "raw-source" },
+    );
+    const current = await client.getCurrent(created.snapshot.sessionId);
+    return {
+      name: declared.snapshot.outputs[0].declaration.sources[0].name,
+      currentName: current.snapshot.outputs[0].declaration.sources[0].name,
+      revision: declared.snapshot.sessionRevision,
+      readiness: client.readiness,
+    };
+  }, url);
+  assert.equal(outcome.name, "ok😀岩");
+  assert.equal(outcome.currentName, "ok😀岩");
+  assert.equal(outcome.revision, "2");
+  assert.equal(outcome.readiness, "ready");
+  const observed = await observation(page);
+  assert.equal(observed.workerConstructions, 1);
+  assert.equal(observed.responses.slice(1).every((text) => JSON.parse(text).type === "accepted"), true);
+  expect(page.workers().length).toBe(1);
+  await workerPromise;
 });

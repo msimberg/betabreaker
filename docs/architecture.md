@@ -91,8 +91,12 @@ faults to a `JsValue` code string. It holds no session state.
 `crates/analysis/src/bin/protocol_vectors.rs` generates deterministic golden
 vectors below `build/protocol-vectors/` from the actual Rust codec and handler.
 Vectors cover every command, accepted result kind, declaration status,
-rejection code, envelope fault, and a browser transport script. The generator
-checks required coverage and never writes outside its build directory.
+rejection code, envelope fault, Unicode source-name boundary, and a browser
+transport script. The generator validates the relative output path lexically,
+rejects symbolic-link and non-directory components with filesystem metadata,
+checks canonical containment below the repository build directory, and checks
+the `manifest.json` target before writing. It writes only that manifest file.
+The generator checks required coverage.
 
 ## Build boundaries
 

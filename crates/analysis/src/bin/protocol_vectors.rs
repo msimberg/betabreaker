@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
 
 use analysis::protocol::*;
 use serde_json::{Value, json};
@@ -967,6 +968,39 @@ fn build_positive_requests(store: &mut VectorStore) {
     );
     store.add_positive_request("request-hold-id-latest", &latest_hold_request);
     store.mark("deferred.hold-id-latest");
+
+    let source_name_requests = [
+        (
+            "request-source-name-international",
+            "international-岩-😀-é".to_owned(),
+            "source-name.international",
+        ),
+        (
+            "request-source-name-utf8-256-two-byte",
+            "é".repeat(128),
+            "source-name.utf8-256-two-byte",
+        ),
+        (
+            "request-source-name-utf8-256-four-byte",
+            "😀".repeat(64),
+            "source-name.utf8-256-four-byte",
+        ),
+    ];
+    for (id, name, coverage) in source_name_requests {
+        let request = create_request(
+            RequestId::first(),
+            CommandDto::DeclareSource {
+                session_id: "1".to_owned(),
+                expected_revision: "1".to_owned(),
+                input: DeclareSourceInputDto {
+                    kind: SourceKindDto::Synthetic,
+                    name,
+                },
+            },
+        );
+        store.add_positive_request(id, &request);
+        store.mark(coverage);
+    }
 }
 
 fn envelope_json(request_id: Value, command: Value) -> String {
@@ -1422,6 +1456,46 @@ fn build_negative_decode_requests(store: &mut VectorStore) {
         false,
         invalid_value,
     );
+    add_decode_negative(
+        store,
+        "negative-source-name-utf8-257-two-byte",
+        "Source name one byte over 256 with multibyte text",
+        identified(
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": format!("{}a", "é".repeat(128))}}),
+        ),
+        false,
+        invalid_value,
+    );
+    store.mark("source-name.utf8-257-two-byte");
+    add_decode_negative(
+        store,
+        "negative-source-name-utf8-257-four-byte",
+        "Source name one byte over 256 with four-byte text",
+        identified(
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": format!("{}a", "😀".repeat(64))}}),
+        ),
+        false,
+        invalid_value,
+    );
+    store.mark("source-name.utf8-257-four-byte");
+    add_decode_negative(
+        store,
+        "negative-source-name-lone-high-surrogate",
+        "Unpaired high surrogate source name escape",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"\ud800"}}}"#.to_owned(),
+        true,
+        invalid_request,
+    );
+    store.mark("source-name.lone-high-surrogate");
+    add_decode_negative(
+        store,
+        "negative-source-name-lone-low-surrogate",
+        "Unpaired low surrogate source name escape",
+        r#"{"type":"operation","requestId":1,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"\udc00"}}}"#.to_owned(),
+        true,
+        invalid_request,
+    );
+    store.mark("source-name.lone-low-surrogate");
     add_decode_negative(
         store,
         "negative-source-missing-name",
@@ -3308,6 +3382,13 @@ fn required_coverage() -> BTreeSet<String> {
         "result.snapshot",
         "scale.declared",
         "scale.undeclared",
+        "source-name.international",
+        "source-name.lone-high-surrogate",
+        "source-name.lone-low-surrogate",
+        "source-name.utf8-256-four-byte",
+        "source-name.utf8-256-two-byte",
+        "source-name.utf8-257-four-byte",
+        "source-name.utf8-257-two-byte",
         "source.recorded-video",
         "source.synthetic",
         "start.declared",
@@ -3316,6 +3397,133 @@ fn required_coverage() -> BTreeSet<String> {
         required.insert(key.to_owned());
     }
     required
+}
+
+fn fail_path(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2);
+}
+
+fn validate_output_argument(arg: &str) -> Result<PathBuf, String> {
+    if arg.is_empty() {
+        return Err("protocol_vectors writes only below build/protocol-vectors/".to_owned());
+    }
+    if arg
+        .split(['/', '\\'])
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err("protocol_vectors output path contains an unsafe component".to_owned());
+    }
+    let path = Path::new(arg);
+    if path.is_absolute() {
+        return Err("protocol_vectors writes only below build/protocol-vectors/".to_owned());
+    }
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => {
+                let Some(text) = part.to_str() else {
+                    return Err("protocol_vectors output path is not valid UTF-8".to_owned());
+                };
+                if text.is_empty() {
+                    return Err(
+                        "protocol_vectors output path contains an empty component".to_owned()
+                    );
+                }
+                components.push(text.to_owned());
+            }
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
+                return Err("protocol_vectors output path contains an unsafe component".to_owned());
+            }
+        }
+    }
+    if components.len() < 2 || components[0] != "build" || components[1] != "protocol-vectors" {
+        return Err("protocol_vectors writes only below build/protocol-vectors/".to_owned());
+    }
+    let mut relative = PathBuf::new();
+    for component in components {
+        relative.push(component);
+    }
+    Ok(relative)
+}
+
+fn prepare_output_dir(arg: &str) -> Result<PathBuf, String> {
+    let relative = validate_output_argument(arg)?;
+    let current_dir = std::env::current_dir()
+        .map_err(|error| format!("cannot read working directory: {error}"))?;
+    let repo_root = fs::canonicalize(&current_dir)
+        .map_err(|error| format!("cannot canonicalize repository root: {error}"))?;
+    let repo_metadata = fs::symlink_metadata(&repo_root)
+        .map_err(|error| format!("cannot inspect repository root: {error}"))?;
+    if repo_metadata.file_type().is_symlink() || !repo_metadata.is_dir() {
+        return Err("repository root is not a real directory".to_owned());
+    }
+
+    let requested = repo_root.join(&relative);
+    let mut cursor = repo_root.clone();
+    let mut nearest_existing = repo_root.clone();
+    let mut missing = false;
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            return Err("protocol_vectors output path contains an unsafe component".to_owned());
+        };
+        if missing {
+            break;
+        }
+        cursor.push(part);
+        match fs::symlink_metadata(&cursor) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "protocol_vectors refuses symbolic link component {}",
+                        cursor.display()
+                    ));
+                }
+                if !metadata.is_dir() {
+                    return Err(format!(
+                        "protocol_vectors output path component {} is not a directory",
+                        cursor.display()
+                    ));
+                }
+                nearest_existing = cursor.clone();
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                missing = true;
+            }
+            Err(error) => {
+                return Err(format!("cannot inspect output path: {error}"));
+            }
+        }
+    }
+    let nearest_canonical = fs::canonicalize(&nearest_existing)
+        .map_err(|error| format!("cannot canonicalize existing output ancestor: {error}"))?;
+    if !nearest_canonical.starts_with(&repo_root) {
+        return Err("protocol_vectors output path escapes the repository root".to_owned());
+    }
+
+    fs::create_dir_all(&requested)
+        .map_err(|error| format!("cannot create output directory: {error}"))?;
+    let permitted_root = repo_root.join("build").join("protocol-vectors");
+    let permitted_canonical = fs::canonicalize(&permitted_root)
+        .map_err(|error| format!("cannot canonicalize permitted output root: {error}"))?;
+    let requested_canonical = fs::canonicalize(&requested)
+        .map_err(|error| format!("cannot canonicalize output directory: {error}"))?;
+    if !permitted_canonical.starts_with(&repo_root)
+        || !requested_canonical.starts_with(&permitted_canonical)
+    {
+        return Err(
+            "protocol_vectors output directory is outside build/protocol-vectors/".to_owned(),
+        );
+    }
+    let metadata = fs::symlink_metadata(&requested_canonical)
+        .map_err(|error| format!("cannot inspect output directory: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("protocol_vectors output directory is not a real directory".to_owned());
+    }
+    Ok(requested_canonical)
 }
 
 fn write_manifest(store: &VectorStore, required: &BTreeSet<String>, output_dir: &Path) {
@@ -3338,18 +3546,35 @@ fn write_manifest(store: &VectorStore, required: &BTreeSet<String>, output_dir: 
         "scripts": store.scripts,
     });
     let text = serde_json::to_string_pretty(&manifest).expect("manifest serializes");
-    fs::create_dir_all(output_dir).expect("create output directory");
-    fs::write(output_dir.join("manifest.json"), text).expect("write manifest");
+    let manifest_path = output_dir.join("manifest.json");
+    match fs::symlink_metadata(&manifest_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                fail_path("protocol_vectors refuses a symbolic link manifest target");
+            }
+            if !metadata.file_type().is_file() {
+                fail_path("protocol_vectors requires a regular file manifest target");
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => fail_path(&format!("cannot inspect manifest target: {error}")),
+    }
+    let mut file = match File::create(&manifest_path) {
+        Ok(file) => file,
+        Err(error) => fail_path(&format!("cannot create manifest: {error}")),
+    };
+    if let Err(error) = file.write_all(text.as_bytes()) {
+        fail_path(&format!("cannot write manifest: {error}"));
+    }
 }
 
 fn main() {
     let arg = std::env::args().nth(1);
     let output_dir = arg.as_deref().unwrap_or(FALLBACK_OUTPUT_DIR);
-    let path = Path::new(output_dir);
-    if !path.starts_with("build/protocol-vectors") {
-        eprintln!("protocol_vectors writes only below build/protocol-vectors/");
-        std::process::exit(2);
-    }
+    let validated_output = match prepare_output_dir(output_dir) {
+        Ok(path) => path,
+        Err(message) => fail_path(&message),
+    };
 
     let mut store = VectorStore::new();
     build_positive_requests(&mut store);
@@ -3360,5 +3585,5 @@ fn main() {
     build_rejection_vectors(&mut store);
     build_negative_responses(&mut store);
     let required = required_coverage();
-    write_manifest(&store, &required, path);
+    write_manifest(&store, &required, &validated_output);
 }

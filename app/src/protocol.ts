@@ -445,6 +445,45 @@ export class ProtocolResponseError extends Error {
 
 const textEncoder = new TextEncoder();
 
+export function isWellFormedUnicode(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xDC00 && next <= 0xDFFF)) {
+        return false;
+      }
+      index += 1;
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function containsUnpairedSurrogate(value: unknown): boolean {
+  if (typeof value === "string") {
+    return !isWellFormedUnicode(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsUnpairedSurrogate);
+  }
+  if (isRecord(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (!isWellFormedUnicode(key) || containsUnpairedSurrogate(item)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function assertRequestEncoding(value: unknown): void {
+  if (containsUnpairedSurrogate(value)) {
+    throw new TypeError("invalid-request: request contains an unpaired UTF-16 surrogate");
+  }
+}
+
 export function utf8ByteLength(value: string): number {
   return textEncoder.encode(value).length;
 }
@@ -1042,6 +1081,9 @@ function parseCommand(value: unknown): OperationCommand {
         invalidRequest();
       }
       const name = requireString(input, "name");
+      if (!isWellFormedUnicode(name)) {
+        invalidRequest(true);
+      }
       if (name.length === 0 || utf8ByteLength(name) > 256) {
         invalidValue();
       }
@@ -1328,7 +1370,7 @@ function isCanonicalJsonIntegerToken(token: string): boolean {
 }
 
 export function validateRequestText(text: string): RequestValidation {
-  if (utf8ByteLength(text) > MAX_REQUEST_BYTES) {
+  if (!isWellFormedUnicode(text) || utf8ByteLength(text) > MAX_REQUEST_BYTES) {
     return { ok: false, fatal: true, code: "invalid-request" };
   }
   let value: unknown;
@@ -1348,6 +1390,9 @@ export function validateRequestText(text: string): RequestValidation {
 
 export function validateRequestValue(value: unknown): RequestValidation {
   if (!isRecord(value)) {
+    return { ok: false, fatal: true, code: "invalid-request" };
+  }
+  if (containsUnpairedSurrogate(value)) {
     return { ok: false, fatal: true, code: "invalid-request" };
   }
   if (containsNonFiniteNumber(value)) {
@@ -1548,7 +1593,7 @@ function responseDeclaration(value: unknown, label: string): Declaration {
       responseFail(`${sourceLabel}.kind is not a source kind`);
     }
     const name = responseString(source, "name", sourceLabel);
-    if (name.length === 0 || utf8ByteLength(name) > 256) {
+    if (!isWellFormedUnicode(name) || name.length === 0 || utf8ByteLength(name) > 256) {
       responseFail(`${sourceLabel}.name is invalid`);
     }
     if (sourceIds.has(sourceId)) {
@@ -1954,6 +1999,9 @@ function deepEqual(left: unknown, right: unknown): boolean {
 }
 
 export function decodeResponse(value: unknown): WorkerResponse {
+  if (containsUnpairedSurrogate(value)) {
+    responseFail("response contains an unpaired UTF-16 surrogate");
+  }
   const record = requireResponseObject(value, "response");
   const type = responseString(record, "type", "response");
   if (type === "ready") {
@@ -2063,6 +2111,7 @@ export function parseResponseText(text: unknown): WorkerResponse {
 
 export function encodeOperationRequest(requestId: number, command: OperationCommand): string {
   const request: OperationRequest = { type: "operation", requestId, command };
+  assertRequestEncoding(request);
   return JSON.stringify(request);
 }
 

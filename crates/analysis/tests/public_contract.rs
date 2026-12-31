@@ -1976,6 +1976,228 @@ fn protocol_deferred_latest_alias_rejections_preserve_state_and_consume_requests
 }
 
 #[test]
+fn source_names_validate_unicode_scalars_and_utf8_boundaries() {
+    let mut owner = SessionOwner::new();
+    let (session, _) = create_session(&mut owner);
+    let international = "international-岩-😀-é".to_owned();
+    let two_byte = "é".repeat(128);
+    let four_byte = "😀".repeat(64);
+    let over_two = format!("{}a", "é".repeat(128));
+    let over_four = format!("{}a", "😀".repeat(64));
+    let over_two_more = "é".repeat(129);
+    let over_four_more = "😀".repeat(65);
+    assert_eq!(two_byte.len(), 256);
+    assert_eq!(two_byte.chars().count(), 128);
+    assert_eq!(four_byte.len(), 256);
+    assert_eq!(four_byte.chars().count(), 64);
+    assert_eq!(over_two.len(), 257);
+    assert_eq!(over_four.len(), 257);
+    assert_eq!(over_two_more.len(), 258);
+    assert_eq!(over_four_more.len(), 260);
+
+    let mut revision = 1;
+    for (expected_id, name) in [
+        (1_u64, international.clone()),
+        (2, two_byte.clone()),
+        (3, four_byte.clone()),
+    ] {
+        let snapshot = owner
+            .declare_source(session, revision, SourceKind::Synthetic, &name)
+            .expect("valid Unicode source name")
+            .snapshot()
+            .clone();
+        revision += 1;
+        assert_eq!(snapshot.session_revision(), revision);
+        let sources = evidence(&snapshot).sources();
+        assert_eq!(sources.len(), expected_id as usize);
+        let source = sources.last().expect("source");
+        assert_eq!(source.source_id(), source_id(expected_id));
+        assert_eq!(source.name(), name);
+        assert!(!source.name().contains('\u{FFFD}'));
+    }
+    let before = owner.get_current(session).expect("current");
+    for invalid in [
+        "",
+        over_two.as_str(),
+        over_four.as_str(),
+        over_two_more.as_str(),
+        over_four_more.as_str(),
+    ] {
+        assert_eq!(
+            owner.declare_source(session, revision, SourceKind::Synthetic, invalid),
+            Err(DomainError::InvalidValue)
+        );
+        assert_eq!(owner.get_current(session).expect("current"), before);
+    }
+    let after_valid = owner
+        .declare_source(session, revision, SourceKind::Synthetic, "next")
+        .expect("next valid source")
+        .snapshot()
+        .clone();
+    assert_eq!(after_valid.session_revision(), revision + 1);
+    let sources = evidence(&after_valid).sources();
+    assert_eq!(sources.len(), 4);
+    assert_eq!(sources[3].source_id(), source_id(4));
+}
+
+#[test]
+fn protocol_source_names_enforce_unicode_scalars_and_utf8_byte_boundaries() {
+    fn send_command(
+        handler: &mut ProtocolHandler,
+        request_id: u64,
+        command: Value,
+    ) -> (String, Value) {
+        let text =
+            json!({"type": "operation", "requestId": request_id, "command": command}).to_string();
+        let response = handler.handle(&text).expect("identified response");
+        let value: Value = serde_json::from_str(&response).expect("response JSON");
+        (text, value)
+    }
+
+    let international = "international-岩-😀-é".to_owned();
+    let two_byte = "é".repeat(128);
+    let four_byte = "😀".repeat(64);
+    let over_two = format!("{}a", "é".repeat(128));
+    let over_four = format!("{}a", "😀".repeat(64));
+    let fatal_cases = [
+        r#"{"type":"operation","requestId":2,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"\ud800"}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"\udc00"}}}"#,
+        r#"{"type":"operation","requestId":2,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"ok\ud800bad"}}}"#,
+    ];
+    let create = serde_json::to_string(&OperationRequest::new(
+        RequestId::first(),
+        analysis::protocol::CommandDto::Create,
+    ))
+    .expect("create request");
+    let valid_same_id = r#"{"type":"operation","requestId":2,"command":{"operation":"get-current","sessionId":"1"}}"#;
+    for fatal_text in fatal_cases {
+        let mut handler = ProtocolHandler::new();
+        assert!(handler.handle(&create).is_ok());
+        let before = handler.owner().get_current(session_id(1)).expect("state");
+        assert!(
+            handler.handle(fatal_text).is_err(),
+            "expected fatal encoding fault for {fatal_text}"
+        );
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+        let accepted = handler
+            .handle(valid_same_id)
+            .expect("same numeric request ID remains usable");
+        let parsed: AcceptedResponse = serde_json::from_str(&accepted).expect("accepted");
+        assert_eq!(parsed.request_id.get(), 2);
+        let duplicate: RejectedResponse =
+            serde_json::from_str(&handler.handle(valid_same_id).expect("duplicate"))
+                .expect("rejected");
+        assert_eq!(duplicate.code, ErrorCode::DuplicateRequest);
+        let stale_text = r#"{"type":"operation","requestId":1,"command":{"operation":"get-current","sessionId":"1"}}"#;
+        let stale: RejectedResponse =
+            serde_json::from_str(&handler.handle(stale_text).expect("stale")).expect("rejected");
+        assert_eq!(stale.code, ErrorCode::StaleRequest);
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+    }
+
+    let mut handler = ProtocolHandler::new();
+    assert!(handler.handle(&create).is_ok());
+    let before = handler.owner().get_current(session_id(1)).expect("state");
+    let invalid_commands = [
+        (
+            2,
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": ""}}),
+            ErrorCode::InvalidValue,
+        ),
+        (
+            3,
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": 1}}),
+            ErrorCode::InvalidRequest,
+        ),
+        (
+            4,
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": over_two}}),
+            ErrorCode::InvalidValue,
+        ),
+        (
+            5,
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": over_four}}),
+            ErrorCode::InvalidValue,
+        ),
+        (
+            6,
+            json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": "é".repeat(129)}}),
+            ErrorCode::InvalidValue,
+        ),
+    ];
+    for (request_id, command, code) in invalid_commands {
+        let (text, response) = send_command(&mut handler, request_id, command);
+        let rejected: RejectedResponse = serde_json::from_value(response).expect("rejected");
+        assert_eq!(rejected.code, code);
+        assert_eq!(rejected.request_id.get(), request_id);
+        assert_eq!(
+            rejected.operation,
+            Some(analysis::protocol::Operation::DeclareSource)
+        );
+        assert_eq!(rejected.session_id.as_deref(), Some("1"));
+        assert_eq!(rejected.current_revision.as_deref(), Some("1"));
+        assert_eq!(
+            handler.owner().get_current(session_id(1)).expect("state"),
+            before
+        );
+        let duplicate: RejectedResponse =
+            serde_json::from_str(&handler.handle(&text).expect("duplicate")).expect("rejected");
+        assert_eq!(duplicate.code, ErrorCode::DuplicateRequest);
+        assert_eq!(duplicate.request_id.get(), request_id);
+    }
+
+    let (_, accepted_two) = send_command(
+        &mut handler,
+        7,
+        json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "1", "input": {"kind": "synthetic", "name": two_byte}}),
+    );
+    assert_eq!(accepted_two["type"], "accepted");
+    assert_eq!(accepted_two["sessionRevision"], "2");
+    assert_eq!(
+        accepted_two["result"]["snapshot"]["outputs"][0]["declaration"]["sources"][0],
+        json!({"sourceId": "1", "kind": "synthetic", "name": two_byte})
+    );
+    let (_, accepted_four) = send_command(
+        &mut handler,
+        8,
+        json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "2", "input": {"kind": "synthetic", "name": four_byte}}),
+    );
+    assert_eq!(accepted_four["type"], "accepted");
+    assert_eq!(accepted_four["sessionRevision"], "3");
+    assert_eq!(
+        accepted_four["result"]["snapshot"]["outputs"][0]["declaration"]["sources"][1],
+        json!({"sourceId": "2", "kind": "synthetic", "name": four_byte})
+    );
+
+    let raw_pair = r#"{"type":"operation","requestId":9,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"3","input":{"kind":"recorded-video","name":"\u5ca9-\u00e9-\ud83d\ude00"}}}"#;
+    let pair_response = handler.handle(raw_pair).expect("surrogate pair accepted");
+    let pair_value: Value = serde_json::from_str(&pair_response).expect("response JSON");
+    assert_eq!(pair_value["type"], "accepted");
+    assert_eq!(pair_value["sessionRevision"], "4");
+    assert_eq!(
+        pair_value["result"]["snapshot"]["outputs"][0]["declaration"]["sources"][2],
+        json!({"sourceId": "3", "kind": "recorded-video", "name": "岩-é-😀"})
+    );
+    let (_, accepted_international) = send_command(
+        &mut handler,
+        10,
+        json!({"operation": "declare-source", "sessionId": "1", "expectedRevision": "4", "input": {"kind": "synthetic", "name": international}}),
+    );
+    assert_eq!(accepted_international["type"], "accepted");
+    assert_eq!(accepted_international["sessionRevision"], "5");
+    assert_eq!(
+        accepted_international["result"]["snapshot"]["outputs"][0]["declaration"]["sources"][3],
+        json!({"sourceId": "4", "kind": "synthetic", "name": international})
+    );
+}
+
+#[test]
 fn protocol_decimal_error_mapping_and_wire_validation() {
     fn send_rejected(
         handler: &mut ProtocolHandler,
@@ -2426,4 +2648,238 @@ fn protocol_declarations_lifecycle_and_replacement_diagnostics() {
     assert_eq!(no_session["code"], "no-session");
     assert_eq!(no_session["sessionId"], Value::Null);
     assert_eq!(no_session["currentRevision"], Value::Null);
+}
+
+#[cfg(unix)]
+mod protocol_vectors_cli {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::Value;
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "betabreaker-g2-{label}-{}-{sequence}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).expect("create unique temporary root");
+            Self { path }
+        }
+
+        fn join(&self, part: &str) -> PathBuf {
+            self.path.join(part)
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn run_generator(repo: &Path, arg: &str) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_protocol_vectors"))
+            .arg(arg)
+            .current_dir(repo)
+            .output()
+            .expect("run protocol_vectors")
+    }
+
+    fn create_repo(root: &TempRoot, name: &str) -> PathBuf {
+        let repo = root.join(name);
+        fs::create_dir_all(&repo).expect("create temporary repository root");
+        repo
+    }
+
+    fn assert_rejected(output: &Output, label: &str) {
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{label} expected exit code 2, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn rejects_lexical_escapes_before_creating_directories() {
+        let root = TempRoot::new("lexical");
+        let repo = create_repo(&root, "repo");
+        let absolute = root.join("absolute-out");
+        let absolute_arg = absolute.to_string_lossy().into_owned();
+        for (label, arg) in [
+            ("parent traversal", "build/protocol-vectors/../../outside"),
+            ("curdir component", "build/./protocol-vectors"),
+            ("absolute path", absolute_arg.as_str()),
+            ("different lexical root", "build/other-output"),
+        ] {
+            let output = run_generator(&repo, arg);
+            assert_rejected(&output, label);
+        }
+        assert!(!repo.join("outside").exists());
+        assert!(!absolute.exists());
+        assert!(!repo.join("build").exists());
+    }
+
+    #[test]
+    fn rejects_symlinked_and_non_directory_components() {
+        let root = TempRoot::new("components");
+
+        let repo = create_repo(&root, "symlink-output");
+        fs::create_dir_all(repo.join("build")).expect("build dir");
+        let external = root.join("external-output");
+        fs::create_dir_all(&external).expect("external dir");
+        symlink(&external, repo.join("build/protocol-vectors")).expect("symlink output");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "symlinked output directory");
+        assert_eq!(fs::read_dir(&external).expect("external").count(), 0);
+        assert!(
+            fs::symlink_metadata(repo.join("build/protocol-vectors"))
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink()
+        );
+
+        let repo = create_repo(&root, "symlink-build");
+        let external_build = root.join("external-build");
+        fs::create_dir_all(&external_build).expect("external build dir");
+        symlink(&external_build, repo.join("build")).expect("symlink build");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "symlinked build ancestor");
+        assert_eq!(fs::read_dir(&external_build).expect("external").count(), 0);
+
+        let repo = create_repo(&root, "dangling-output");
+        fs::create_dir_all(repo.join("build")).expect("build dir");
+        let dangling = root.join("dangling-target");
+        symlink(&dangling, repo.join("build/protocol-vectors")).expect("dangling symlink");
+        let output = run_generator(&repo, "build/protocol-vectors/nested/deep");
+        assert_rejected(&output, "dangling output symlink");
+        assert!(!dangling.exists());
+
+        let repo = create_repo(&root, "blocked-component");
+        let output_dir = repo.join("build/protocol-vectors");
+        fs::create_dir_all(&output_dir).expect("output dir");
+        let blocker = output_dir.join("blocker");
+        fs::write(&blocker, "sentinel").expect("blocker file");
+        let output = run_generator(&repo, "build/protocol-vectors/blocker/nested");
+        assert_rejected(&output, "non-directory output component");
+        assert_eq!(
+            fs::read_to_string(&blocker).expect("blocker content"),
+            "sentinel"
+        );
+        assert!(!output_dir.join("nested").exists());
+
+        let repo = create_repo(&root, "blocked-build");
+        fs::write(repo.join("build"), "build-sentinel").expect("build file");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "non-directory build component");
+        assert_eq!(
+            fs::read_to_string(repo.join("build")).expect("build content"),
+            "build-sentinel"
+        );
+    }
+
+    #[test]
+    fn rejects_symlinked_dangling_and_nonregular_manifest_targets() {
+        let root = TempRoot::new("manifest");
+
+        let repo = create_repo(&root, "symlink-manifest");
+        let output_dir = repo.join("build/protocol-vectors");
+        fs::create_dir_all(&output_dir).expect("output dir");
+        let external_manifest = root.join("external-manifest.json");
+        fs::write(&external_manifest, "sentinel").expect("external manifest");
+        symlink(&external_manifest, output_dir.join("manifest.json")).expect("manifest symlink");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "symlinked manifest");
+        assert_eq!(
+            fs::read_to_string(&external_manifest).expect("external manifest"),
+            "sentinel"
+        );
+
+        let repo = create_repo(&root, "dangling-manifest");
+        let output_dir = repo.join("build/protocol-vectors");
+        fs::create_dir_all(&output_dir).expect("output dir");
+        let dangling_manifest = root.join("dangling-manifest.json");
+        symlink(&dangling_manifest, output_dir.join("manifest.json"))
+            .expect("dangling manifest symlink");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "dangling manifest");
+        assert!(!dangling_manifest.exists());
+
+        let repo = create_repo(&root, "directory-manifest");
+        let output_dir = repo.join("build/protocol-vectors");
+        fs::create_dir_all(output_dir.join("manifest.json")).expect("manifest directory");
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert_rejected(&output, "nonregular manifest");
+        assert!(output_dir.join("manifest.json").is_dir());
+    }
+
+    #[test]
+    fn valid_nested_generation_is_deterministic_and_invalid_paths_do_not_escape() {
+        let root = TempRoot::new("valid");
+        let repo = create_repo(&root, "repo");
+
+        let nested = "build/protocol-vectors/nested/deep";
+        let output = run_generator(&repo, nested);
+        assert!(
+            output.status.success(),
+            "valid nested generation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let nested_manifest = repo.join(nested).join("manifest.json");
+        let first = fs::read(&nested_manifest).expect("nested manifest");
+        let manifest: Value = serde_json::from_slice(&first).expect("manifest JSON");
+        assert_eq!(manifest["format"], 1);
+        assert!(
+            manifest["coverage"]
+                .as_array()
+                .expect("coverage")
+                .iter()
+                .any(|value| value == "source-name.international")
+        );
+
+        fs::write(&nested_manifest, "stale").expect("replaceable regular manifest");
+        let output = run_generator(&repo, nested);
+        assert!(output.status.success());
+        assert_eq!(fs::read(&nested_manifest).expect("nested manifest"), first);
+
+        for (label, arg) in [
+            ("parent traversal", "build/protocol-vectors/../../escaped"),
+            ("curdir component", "build/protocol-vectors/./escaped"),
+        ] {
+            let output = run_generator(&repo, arg);
+            assert_rejected(&output, label);
+        }
+        let absolute = root.join("absolute-out");
+        let absolute_arg = absolute.to_string_lossy().into_owned();
+        let output = run_generator(&repo, absolute_arg.as_str());
+        assert_rejected(&output, "absolute path");
+        assert!(!repo.join("escaped").exists());
+        assert!(!absolute.exists());
+
+        let output = run_generator(&repo, "build/protocol-vectors");
+        assert!(output.status.success());
+        let root_manifest =
+            fs::read(repo.join("build/protocol-vectors/manifest.json")).expect("root manifest");
+        assert_eq!(root_manifest, first);
+
+        let output = run_generator(&repo, nested);
+        assert!(output.status.success());
+        assert_eq!(fs::read(&nested_manifest).expect("nested manifest"), first);
+    }
 }

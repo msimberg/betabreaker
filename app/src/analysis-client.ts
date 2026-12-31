@@ -1,6 +1,7 @@
 import {
   MAX_REQUEST_ID,
   MAX_U64,
+  assertRequestEncoding,
   errorMessage,
   encodeOperationRequest,
   parsePositiveU64,
@@ -559,6 +560,14 @@ export class AnalysisClient {
     expectation: PendingExpectation,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      try {
+        assertRequestEncoding(command);
+      } catch (error) {
+        const failure = asError(error);
+        this.fail(failure);
+        reject(failure);
+        return;
+      }
       let requestId: number;
       try {
         requestId = this.requestIds.next();

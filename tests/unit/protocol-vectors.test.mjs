@@ -8,6 +8,7 @@ import {
   encodeReadyResponse,
   parseResponseText,
   validateRequestText,
+  validateRequestValue,
 } from "../../app/src/protocol.ts";
 
 const manifest = JSON.parse(
@@ -254,4 +255,127 @@ test("deferred latest vectors preserve opaque IDs and classify exact revision al
   });
   assert.equal(currentResponse.requestId, 6);
   assert.deepEqual(currentResponse.result.snapshot, routeAccepted.result.snapshot);
+});
+
+test("source names preserve international text and enforce Unicode scalar byte boundaries", () => {
+  const command = (name) => ({
+    operation: "declare-source",
+    sessionId: "1",
+    expectedRevision: "1",
+    input: { kind: "synthetic", name },
+  });
+  const requestText = (name) => JSON.stringify({
+    type: "operation",
+    requestId: 1,
+    command: command(name),
+  });
+  const encoder = new TextEncoder();
+  const international = "international-岩-😀-é";
+  const twoByte = "é".repeat(128);
+  const fourByte = "😀".repeat(64);
+  assert.equal(encoder.encode(twoByte).length, 256);
+  assert.equal(encoder.encode(fourByte).length, 256);
+
+  const manifestNames = new Map([
+    ["request-source-name-international", international],
+    ["request-source-name-utf8-256-two-byte", twoByte],
+    ["request-source-name-utf8-256-four-byte", fourByte],
+  ]);
+  for (const [id, expectedName] of manifestNames) {
+    const vector = manifest.positiveRequests.find((candidate) => candidate.id === id);
+    assert.ok(vector, id);
+    const validation = validateRequestText(vector.text);
+    assert.equal(validation.ok, true, id);
+    assert.equal(validation.request.command.input.name, expectedName, id);
+    const parsed = JSON.parse(vector.text);
+    assert.equal(parsed.command.input.name, expectedName, id);
+    assert.equal(JSON.parse(encodeOperationRequest(1, parsed.command)).command.input.name, expectedName, id);
+  }
+
+  const rawPair = '{"type":"operation","requestId":1,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"\\ud83d\\ude00-岩"}}}';
+  const pairValidation = validateRequestText(rawPair);
+  assert.equal(pairValidation.ok, true);
+  assert.equal(pairValidation.request.command.input.name, "😀-岩");
+
+  for (const name of [international, twoByte, fourByte]) {
+    const validation = validateRequestText(requestText(name));
+    assert.equal(validation.ok, true);
+    assert.equal(validation.request.command.input.name, name);
+    assert.deepEqual(
+      JSON.parse(encodeOperationRequest(1, command(name))).command.input.name,
+      name,
+    );
+  }
+
+  for (const invalid of [
+    ["", "invalid-value"],
+    [`${twoByte}a`, "invalid-value"],
+    [`${fourByte}a`, "invalid-value"],
+    ["é".repeat(129), "invalid-value"],
+    ["😀".repeat(65), "invalid-value"],
+  ]) {
+    const [name, code] = invalid;
+    const validation = validateRequestText(requestText(name));
+    assert.deepEqual(validation, { ok: false, fatal: false, code });
+  }
+  for (const input of [{ kind: "synthetic", name: 1 }, { kind: "synthetic" }]) {
+    const validation = validateRequestText(JSON.stringify({
+      type: "operation",
+      requestId: 1,
+      command: {
+        operation: "declare-source",
+        sessionId: "1",
+        expectedRevision: "1",
+        input,
+      },
+    }));
+    assert.deepEqual(validation, { ok: false, fatal: false, code: "invalid-request" });
+  }
+
+  for (const [id, expectedCode, expectedFatal] of [
+    ["negative-source-name-empty", "invalid-value", false],
+    ["negative-source-name-utf8-257-two-byte", "invalid-value", false],
+    ["negative-source-name-utf8-257-four-byte", "invalid-value", false],
+    ["negative-source-name-lone-high-surrogate", "invalid-request", true],
+    ["negative-source-name-lone-low-surrogate", "invalid-request", true],
+  ]) {
+    const vector = manifest.negativeRequests.find((candidate) => candidate.id === id);
+    assert.ok(vector, id);
+    assert.equal(vector.expected.code, expectedCode, id);
+    assert.equal(vector.expected.fatal, expectedFatal, id);
+    assert.deepEqual(validateRequestText(vector.text), {
+      ok: false,
+      fatal: expectedFatal,
+      code: expectedCode,
+    }, id);
+  }
+  for (const escape of ["\\ud800", "\\udc00"]) {
+    const raw = `{"type":"operation","requestId":1,"command":{"operation":"declare-source","sessionId":"1","expectedRevision":"1","input":{"kind":"synthetic","name":"ok${escape}bad"}}}`;
+    assert.deepEqual(validateRequestText(raw), {
+      ok: false,
+      fatal: true,
+      code: "invalid-request",
+    });
+  }
+
+  for (const badName of ["\uD800", "\uDC00", "ok\uD800bad", "ok\uDC00bad"]) {
+    assert.deepEqual(validateRequestText(requestText(badName)), {
+      ok: false,
+      fatal: true,
+      code: "invalid-request",
+    });
+    assert.deepEqual(validateRequestValue({
+      type: "operation",
+      requestId: 1,
+      command: command(badName),
+    }), {
+      ok: false,
+      fatal: true,
+      code: "invalid-request",
+    });
+    assert.throws(
+      () => encodeOperationRequest(1, command(badName)),
+      /invalid-request: request contains an unpaired UTF-16 surrogate/,
+    );
+  }
 });
