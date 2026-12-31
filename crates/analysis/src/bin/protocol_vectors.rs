@@ -3450,16 +3450,42 @@ fn validate_output_argument(arg: &str) -> Result<PathBuf, String> {
     Ok(relative)
 }
 
-fn prepare_output_dir(arg: &str) -> Result<PathBuf, String> {
+fn workspace_root_from_manifest_dir(manifest_dir: &Path) -> Result<PathBuf, String> {
+    if !manifest_dir.is_absolute() {
+        return Err("CARGO_MANIFEST_DIR is not an absolute path".to_owned());
+    }
+    let candidate = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| "cannot derive workspace root from CARGO_MANIFEST_DIR".to_owned())?;
+    let repo_root = fs::canonicalize(candidate)
+        .map_err(|error| format!("cannot canonicalize workspace root: {error}"))?;
+    let metadata = fs::symlink_metadata(&repo_root)
+        .map_err(|error| format!("cannot inspect workspace root: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("workspace root is not a real directory".to_owned());
+    }
+    let cargo_toml = repo_root.join("Cargo.toml");
+    let cargo_metadata = fs::symlink_metadata(&cargo_toml)
+        .map_err(|error| format!("cannot inspect workspace Cargo.toml: {error}"))?;
+    if cargo_metadata.file_type().is_symlink() || !cargo_metadata.file_type().is_file() {
+        return Err("workspace root Cargo.toml is not an ordinary file".to_owned());
+    }
+    Ok(repo_root)
+}
+
+fn source_workspace_root() -> Result<PathBuf, String> {
+    workspace_root_from_manifest_dir(Path::new(env!("CARGO_MANIFEST_DIR")))
+}
+
+fn prepare_output_dir_at(repo_root: &Path, arg: &str) -> Result<PathBuf, String> {
     let relative = validate_output_argument(arg)?;
-    let current_dir = std::env::current_dir()
-        .map_err(|error| format!("cannot read working directory: {error}"))?;
-    let repo_root = fs::canonicalize(&current_dir)
-        .map_err(|error| format!("cannot canonicalize repository root: {error}"))?;
+    let repo_root = fs::canonicalize(repo_root)
+        .map_err(|error| format!("cannot canonicalize workspace root: {error}"))?;
     let repo_metadata = fs::symlink_metadata(&repo_root)
-        .map_err(|error| format!("cannot inspect repository root: {error}"))?;
+        .map_err(|error| format!("cannot inspect workspace root: {error}"))?;
     if repo_metadata.file_type().is_symlink() || !repo_metadata.is_dir() {
-        return Err("repository root is not a real directory".to_owned());
+        return Err("workspace root is not a real directory".to_owned());
     }
 
     let requested = repo_root.join(&relative);
@@ -3526,6 +3552,11 @@ fn prepare_output_dir(arg: &str) -> Result<PathBuf, String> {
     Ok(requested_canonical)
 }
 
+fn prepare_output_dir(arg: &str) -> Result<PathBuf, String> {
+    let repo_root = source_workspace_root()?;
+    prepare_output_dir_at(&repo_root, arg)
+}
+
 fn write_manifest(store: &VectorStore, required: &BTreeSet<String>, output_dir: &Path) {
     let missing: Vec<&String> = required
         .iter()
@@ -3586,4 +3617,136 @@ fn main() {
     build_negative_responses(&mut store);
     let required = required_coverage();
     write_manifest(&store, &required, &validated_output);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempRoot {
+        path: PathBuf,
+    }
+
+    impl TempRoot {
+        fn new(label: &str) -> Self {
+            let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("time")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "betabreaker-workspace-{label}-{}-{sequence}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).expect("create unique temporary root");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn workspace_root_requires_verified_cargo_manifest() {
+        let fixture = TempRoot::new("missing-manifest");
+        let manifest_dir = fixture.path().join("crates/analysis");
+        fs::create_dir_all(&manifest_dir).expect("manifest fixture");
+        assert!(workspace_root_from_manifest_dir(&manifest_dir).is_err());
+        assert!(!fixture.path().join("build").exists());
+
+        let fixture = TempRoot::new("directory-manifest");
+        let manifest_dir = fixture.path().join("crates/analysis");
+        fs::create_dir_all(&manifest_dir).expect("manifest fixture");
+        fs::create_dir(fixture.path().join("Cargo.toml")).expect("directory Cargo.toml");
+        assert!(workspace_root_from_manifest_dir(&manifest_dir).is_err());
+        assert!(!fixture.path().join("build").exists());
+
+        let fixture = TempRoot::new("valid-manifest");
+        let manifest_dir = fixture.path().join("crates/analysis");
+        fs::create_dir_all(&manifest_dir).expect("manifest fixture");
+        fs::write(fixture.path().join("Cargo.toml"), "[workspace]\n").expect("Cargo.toml");
+        let root = workspace_root_from_manifest_dir(&manifest_dir).expect("valid workspace root");
+        assert_eq!(
+            root,
+            fs::canonicalize(fixture.path()).expect("canonical fixture root")
+        );
+        assert!(!fixture.path().join("build").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_root_rejects_symlink_manifest_and_accepts_canonical_alias() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = TempRoot::new("symlink-manifest");
+        let manifest_dir = fixture.path().join("crates/analysis");
+        fs::create_dir_all(&manifest_dir).expect("manifest fixture");
+        let external = fixture.path().join("external-Cargo.toml");
+        fs::write(&external, "[workspace]\n").expect("external Cargo.toml");
+        symlink(&external, fixture.path().join("Cargo.toml")).expect("symlink Cargo.toml");
+        assert!(workspace_root_from_manifest_dir(&manifest_dir).is_err());
+        assert!(!fixture.path().join("build").exists());
+        assert_eq!(
+            fs::read_to_string(&external).expect("external Cargo.toml"),
+            "[workspace]\n"
+        );
+
+        let fixture = TempRoot::new("canonical-alias");
+        let real_root = fixture.path().join("real");
+        fs::create_dir_all(real_root.join("crates/analysis")).expect("real fixture");
+        fs::write(real_root.join("Cargo.toml"), "[workspace]\n").expect("Cargo.toml");
+        let alias = fixture.path().join("alias");
+        symlink(&real_root, &alias).expect("root alias");
+        let resolved = workspace_root_from_manifest_dir(&alias.join("crates/analysis"))
+            .expect("canonical root alias");
+        assert_eq!(
+            resolved,
+            fs::canonicalize(&real_root).expect("canonical real root")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_output_dir_at_keeps_component_and_nested_rules() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = TempRoot::new("symlink-build");
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        let external = fixture.path().join("external");
+        fs::create_dir_all(&external).expect("external");
+        symlink(&external, repo.join("build")).expect("build symlink");
+        assert!(prepare_output_dir_at(&repo, "build/protocol-vectors").is_err());
+        assert_eq!(fs::read_dir(&external).expect("external").count(), 0);
+
+        let fixture = TempRoot::new("file-build");
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::write(repo.join("build"), "sentinel").expect("build file");
+        assert!(prepare_output_dir_at(&repo, "build/protocol-vectors").is_err());
+        assert_eq!(
+            fs::read_to_string(repo.join("build")).expect("build file"),
+            "sentinel"
+        );
+
+        let fixture = TempRoot::new("missing-nested");
+        let repo = fixture.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        let resolved = prepare_output_dir_at(&repo, "build/protocol-vectors/nested/deep")
+            .expect("missing nested directories");
+        assert!(resolved.ends_with("build/protocol-vectors/nested/deep"));
+        assert!(resolved.is_dir());
+        assert!(repo.join("build/protocol-vectors/nested/deep").is_dir());
+    }
 }

@@ -2663,27 +2663,29 @@ mod protocol_vectors_cli {
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+    fn unique_suffix() -> String {
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        format!("{}-{sequence}-{nanos}", std::process::id())
+    }
+
     struct TempRoot {
         path: PathBuf,
     }
 
     impl TempRoot {
         fn new(label: &str) -> Self {
-            let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("time")
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "betabreaker-g2-{label}-{}-{sequence}-{nanos}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("betabreaker-g3-{label}-{}", unique_suffix()));
             fs::create_dir(&path).expect("create unique temporary root");
             Self { path }
         }
 
-        fn join(&self, part: &str) -> PathBuf {
-            self.path.join(part)
+        fn path(&self) -> &Path {
+            &self.path
         }
     }
 
@@ -2693,18 +2695,84 @@ mod protocol_vectors_cli {
         }
     }
 
-    fn run_generator(repo: &Path, arg: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_protocol_vectors"))
-            .arg(arg)
-            .current_dir(repo)
-            .output()
-            .expect("run protocol_vectors")
+    struct UniqueWorkspaceOutput {
+        path: PathBuf,
     }
 
-    fn create_repo(root: &TempRoot, name: &str) -> PathBuf {
-        let repo = root.join(name);
-        fs::create_dir_all(&repo).expect("create temporary repository root");
-        repo
+    impl UniqueWorkspaceOutput {
+        fn new(label: &str) -> Self {
+            let base = workspace_root().join("build/protocol-vectors");
+            fs::create_dir_all(&base).expect("workspace protocol-vector output root");
+            Self {
+                path: base.join(format!(".g3-{label}-{}", unique_suffix())),
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        fn join(&self, part: &str) -> PathBuf {
+            self.path.join(part)
+        }
+
+        fn relative_arg(&self) -> String {
+            self.path
+                .strip_prefix(workspace_root())
+                .expect("unique output below workspace root")
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    impl Drop for UniqueWorkspaceOutput {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn workspace_root() -> PathBuf {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let candidate = manifest_dir
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace candidate");
+        fs::canonicalize(candidate).expect("canonical workspace root")
+    }
+
+    fn binary_path() -> PathBuf {
+        fs::canonicalize(env!("CARGO_BIN_EXE_protocol_vectors")).expect("generator binary")
+    }
+
+    fn relative_path(from: &Path, to: &Path) -> PathBuf {
+        let from = fs::canonicalize(from).expect("canonical relative source");
+        let to = fs::canonicalize(to).expect("canonical relative target");
+        let from_components: Vec<_> = from.components().collect();
+        let to_components: Vec<_> = to.components().collect();
+        let mut common = 0;
+        while common < from_components.len()
+            && common < to_components.len()
+            && from_components[common] == to_components[common]
+        {
+            common += 1;
+        }
+        let mut relative = PathBuf::new();
+        for _ in common..from_components.len() {
+            relative.push("..");
+        }
+        for component in &to_components[common..] {
+            relative.push(component.as_os_str());
+        }
+        relative
+    }
+
+    fn run_generator(current_dir: &Path, program: &Path, args: &[&str]) -> Output {
+        let mut command = Command::new(program);
+        command.current_dir(current_dir);
+        for arg in args {
+            command.arg(arg);
+        }
+        command.output().expect("run protocol_vectors")
     }
 
     fn assert_rejected(output: &Output, label: &str) {
@@ -2716,170 +2784,198 @@ mod protocol_vectors_cli {
         );
     }
 
-    #[test]
-    fn rejects_lexical_escapes_before_creating_directories() {
-        let root = TempRoot::new("lexical");
-        let repo = create_repo(&root, "repo");
-        let absolute = root.join("absolute-out");
-        let absolute_arg = absolute.to_string_lossy().into_owned();
-        for (label, arg) in [
-            ("parent traversal", "build/protocol-vectors/../../outside"),
-            ("curdir component", "build/./protocol-vectors"),
-            ("absolute path", absolute_arg.as_str()),
-            ("different lexical root", "build/other-output"),
-        ] {
-            let output = run_generator(&repo, arg);
-            assert_rejected(&output, label);
-        }
-        assert!(!repo.join("outside").exists());
-        assert!(!absolute.exists());
-        assert!(!repo.join("build").exists());
+    fn assert_success(output: &Output, label: &str) {
+        assert!(
+            output.status.success(),
+            "{label} expected success, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
-    fn rejects_symlinked_and_non_directory_components() {
-        let root = TempRoot::new("components");
-
-        let repo = create_repo(&root, "symlink-output");
-        fs::create_dir_all(repo.join("build")).expect("build dir");
-        let external = root.join("external-output");
-        fs::create_dir_all(&external).expect("external dir");
-        symlink(&external, repo.join("build/protocol-vectors")).expect("symlink output");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "symlinked output directory");
-        assert_eq!(fs::read_dir(&external).expect("external").count(), 0);
+    fn nested_working_directory_uses_verified_workspace_root() {
+        let workspace = workspace_root();
+        let nested_cwd = workspace.join("crates/analysis");
+        let nested_build = nested_cwd.join("build");
         assert!(
-            fs::symlink_metadata(repo.join("build/protocol-vectors"))
-                .expect("symlink metadata")
-                .file_type()
-                .is_symlink()
+            !nested_build.exists(),
+            "test requires no existing crates/analysis/build directory"
+        );
+        let relative_binary = relative_path(&nested_cwd, &binary_path());
+        let output = run_generator(&nested_cwd, &relative_binary, &[]);
+        assert_success(&output, "default generation from crates/analysis");
+        let manifest_path = workspace.join("build/protocol-vectors/manifest.json");
+        let manifest_bytes = fs::read(&manifest_path).expect("workspace manifest");
+        let manifest: Value = serde_json::from_slice(&manifest_bytes).expect("manifest JSON");
+        assert_eq!(manifest["format"], 1);
+        assert!(!nested_build.exists());
+        assert!(
+            !nested_cwd
+                .join("build/protocol-vectors/manifest.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn outside_working_directory_uses_workspace_root_and_rejects_escapes() {
+        let workspace = workspace_root();
+        let temp = TempRoot::new("outside-cwd");
+        let binary = binary_path();
+        let relative_binary = relative_path(temp.path(), &binary);
+        let output_dir = UniqueWorkspaceOutput::new("outside-cwd");
+        let nested_arg = format!("{}/nested/deep", output_dir.relative_arg());
+        let output = run_generator(temp.path(), &relative_binary, &[nested_arg.as_str()]);
+        assert_success(&output, "generation from outside workspace CWD");
+        let manifest_path = output_dir.path().join("nested/deep/manifest.json");
+        assert!(manifest_path.is_file());
+        assert!(!temp.path().join("build").exists());
+
+        let escape_name = format!(".g3-escape-{}", unique_suffix());
+        let escape_arg = format!("build/protocol-vectors/../../{escape_name}");
+        let output = run_generator(temp.path(), &relative_binary, &[escape_arg.as_str()]);
+        assert_rejected(&output, "escape from outside workspace CWD");
+        assert!(!workspace.join(&escape_name).exists());
+        assert!(!temp.path().join("build").exists());
+
+        let outside = workspace.join("outside");
+        assert!(
+            !outside.exists(),
+            "test requires no existing workspace outside directory"
+        );
+        let output = run_generator(
+            temp.path(),
+            &relative_binary,
+            &["build/protocol-vectors/../../outside"],
+        );
+        assert_rejected(&output, "reported traversal reproduction");
+        assert!(!outside.exists());
+        assert!(!temp.path().join("build").exists());
+    }
+
+    #[test]
+    fn rejects_lexical_symlink_and_manifest_escape_cases_without_writes() {
+        let workspace = workspace_root();
+        let binary = binary_path();
+        let temp = TempRoot::new("cli-safety");
+        let unique = UniqueWorkspaceOutput::new("cli-safety");
+
+        let absolute = temp.path().join("absolute-out");
+        let absolute_arg = absolute.to_string_lossy().into_owned();
+        let dot_name = format!(".g3-dot-{}", unique_suffix());
+        let dot_escape = format!("build/protocol-vectors/./{dot_name}");
+        let dot_path = workspace.join("build/protocol-vectors").join(&dot_name);
+        let parent_escape = format!(
+            "build/protocol-vectors/../../.g3-parent-{}",
+            unique_suffix()
+        );
+        let parent_path = workspace.join(
+            parent_escape
+                .rsplit('/')
+                .next()
+                .expect("parent escape basename"),
+        );
+        for (label, arg) in [
+            ("parent traversal", "build/protocol-vectors/../../outside"),
+            ("curdir component", "build/./protocol-vectors"),
+            ("nested curdir component", dot_escape.as_str()),
+            ("nested parent component", parent_escape.as_str()),
+            ("absolute path", absolute_arg.as_str()),
+            ("different lexical root", "build/other-output"),
+        ] {
+            let output = run_generator(&workspace, &binary, &[arg]);
+            assert_rejected(&output, label);
+        }
+        assert!(!workspace.join("outside").exists());
+        assert!(!dot_path.exists());
+        assert!(!workspace.join("build/other-output").exists());
+        assert!(!parent_path.exists());
+        assert!(!absolute.exists());
+        assert!(!workspace.join("crates/analysis/build").exists());
+
+        fs::create_dir_all(unique.path()).expect("unique output dir");
+        let external_dir = temp.path().join("external-output");
+        fs::create_dir_all(&external_dir).expect("external dir");
+        symlink(&external_dir, unique.join("symlink-output")).expect("output symlink");
+        let symlink_arg = format!("{}/symlink-output", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[symlink_arg.as_str()]);
+        assert_rejected(&output, "symlinked output component");
+        assert_eq!(
+            fs::read_dir(&external_dir).expect("external dir").count(),
+            0
         );
 
-        let repo = create_repo(&root, "symlink-build");
-        let external_build = root.join("external-build");
-        fs::create_dir_all(&external_build).expect("external build dir");
-        symlink(&external_build, repo.join("build")).expect("symlink build");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "symlinked build ancestor");
-        assert_eq!(fs::read_dir(&external_build).expect("external").count(), 0);
+        let dangling_target = temp.path().join("dangling-target");
+        symlink(&dangling_target, unique.join("dangling-output")).expect("dangling symlink");
+        let dangling_arg = format!("{}/dangling-output/nested/deep", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[dangling_arg.as_str()]);
+        assert_rejected(&output, "dangling output component");
+        assert!(!dangling_target.exists());
 
-        let repo = create_repo(&root, "dangling-output");
-        fs::create_dir_all(repo.join("build")).expect("build dir");
-        let dangling = root.join("dangling-target");
-        symlink(&dangling, repo.join("build/protocol-vectors")).expect("dangling symlink");
-        let output = run_generator(&repo, "build/protocol-vectors/nested/deep");
-        assert_rejected(&output, "dangling output symlink");
-        assert!(!dangling.exists());
-
-        let repo = create_repo(&root, "blocked-component");
-        let output_dir = repo.join("build/protocol-vectors");
-        fs::create_dir_all(&output_dir).expect("output dir");
-        let blocker = output_dir.join("blocker");
+        let blocked_dir = unique.join("blocked");
+        fs::create_dir_all(&blocked_dir).expect("blocked dir");
+        let blocker = blocked_dir.join("blocker");
         fs::write(&blocker, "sentinel").expect("blocker file");
-        let output = run_generator(&repo, "build/protocol-vectors/blocker/nested");
+        let blocked_arg = format!("{}/blocked/blocker/nested", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[blocked_arg.as_str()]);
         assert_rejected(&output, "non-directory output component");
         assert_eq!(
             fs::read_to_string(&blocker).expect("blocker content"),
             "sentinel"
         );
-        assert!(!output_dir.join("nested").exists());
+        assert!(!blocked_dir.join("nested").exists());
 
-        let repo = create_repo(&root, "blocked-build");
-        fs::write(repo.join("build"), "build-sentinel").expect("build file");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "non-directory build component");
-        assert_eq!(
-            fs::read_to_string(repo.join("build")).expect("build content"),
-            "build-sentinel"
-        );
-    }
-
-    #[test]
-    fn rejects_symlinked_dangling_and_nonregular_manifest_targets() {
-        let root = TempRoot::new("manifest");
-
-        let repo = create_repo(&root, "symlink-manifest");
-        let output_dir = repo.join("build/protocol-vectors");
-        fs::create_dir_all(&output_dir).expect("output dir");
-        let external_manifest = root.join("external-manifest.json");
+        let manifest_dir = unique.join("symlink-manifest");
+        fs::create_dir_all(&manifest_dir).expect("symlink manifest dir");
+        let external_manifest = temp.path().join("external-manifest.json");
         fs::write(&external_manifest, "sentinel").expect("external manifest");
-        symlink(&external_manifest, output_dir.join("manifest.json")).expect("manifest symlink");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "symlinked manifest");
+        symlink(&external_manifest, manifest_dir.join("manifest.json")).expect("manifest symlink");
+        let manifest_arg = format!("{}/symlink-manifest", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[manifest_arg.as_str()]);
+        assert_rejected(&output, "symlinked manifest target");
         assert_eq!(
             fs::read_to_string(&external_manifest).expect("external manifest"),
             "sentinel"
         );
 
-        let repo = create_repo(&root, "dangling-manifest");
-        let output_dir = repo.join("build/protocol-vectors");
-        fs::create_dir_all(&output_dir).expect("output dir");
-        let dangling_manifest = root.join("dangling-manifest.json");
-        symlink(&dangling_manifest, output_dir.join("manifest.json"))
-            .expect("dangling manifest symlink");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "dangling manifest");
+        let dangling_manifest_dir = unique.join("dangling-manifest");
+        fs::create_dir_all(&dangling_manifest_dir).expect("dangling manifest dir");
+        let dangling_manifest = temp.path().join("dangling-manifest.json");
+        symlink(
+            &dangling_manifest,
+            dangling_manifest_dir.join("manifest.json"),
+        )
+        .expect("dangling manifest symlink");
+        let dangling_manifest_arg = format!("{}/dangling-manifest", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[dangling_manifest_arg.as_str()]);
+        assert_rejected(&output, "dangling manifest target");
         assert!(!dangling_manifest.exists());
 
-        let repo = create_repo(&root, "directory-manifest");
-        let output_dir = repo.join("build/protocol-vectors");
-        fs::create_dir_all(output_dir.join("manifest.json")).expect("manifest directory");
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert_rejected(&output, "nonregular manifest");
-        assert!(output_dir.join("manifest.json").is_dir());
-    }
+        let directory_manifest_dir = unique.join("directory-manifest");
+        fs::create_dir_all(directory_manifest_dir.join("manifest.json"))
+            .expect("manifest directory");
+        let directory_manifest_arg = format!("{}/directory-manifest", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[directory_manifest_arg.as_str()]);
+        assert_rejected(&output, "nonregular manifest target");
+        assert!(directory_manifest_dir.join("manifest.json").is_dir());
 
-    #[test]
-    fn valid_nested_generation_is_deterministic_and_invalid_paths_do_not_escape() {
-        let root = TempRoot::new("valid");
-        let repo = create_repo(&root, "repo");
-
-        let nested = "build/protocol-vectors/nested/deep";
-        let output = run_generator(&repo, nested);
+        let valid_dir = unique.join("valid");
+        let valid_arg = format!("{}/valid/nested/deep", unique.relative_arg());
+        let output = run_generator(&workspace, &binary, &[valid_arg.as_str()]);
+        assert_success(&output, "valid nested output");
+        let manifest = valid_dir.join("nested/deep/manifest.json");
+        let first = fs::read(&manifest).expect("valid nested manifest");
+        let parsed: Value = serde_json::from_slice(&first).expect("valid manifest JSON");
+        assert_eq!(parsed["format"], 1);
         assert!(
-            output.status.success(),
-            "valid nested generation failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let nested_manifest = repo.join(nested).join("manifest.json");
-        let first = fs::read(&nested_manifest).expect("nested manifest");
-        let manifest: Value = serde_json::from_slice(&first).expect("manifest JSON");
-        assert_eq!(manifest["format"], 1);
-        assert!(
-            manifest["coverage"]
+            parsed["coverage"]
                 .as_array()
                 .expect("coverage")
                 .iter()
                 .any(|value| value == "source-name.international")
         );
-
-        fs::write(&nested_manifest, "stale").expect("replaceable regular manifest");
-        let output = run_generator(&repo, nested);
-        assert!(output.status.success());
-        assert_eq!(fs::read(&nested_manifest).expect("nested manifest"), first);
-
-        for (label, arg) in [
-            ("parent traversal", "build/protocol-vectors/../../escaped"),
-            ("curdir component", "build/protocol-vectors/./escaped"),
-        ] {
-            let output = run_generator(&repo, arg);
-            assert_rejected(&output, label);
-        }
-        let absolute = root.join("absolute-out");
-        let absolute_arg = absolute.to_string_lossy().into_owned();
-        let output = run_generator(&repo, absolute_arg.as_str());
-        assert_rejected(&output, "absolute path");
-        assert!(!repo.join("escaped").exists());
-        assert!(!absolute.exists());
-
-        let output = run_generator(&repo, "build/protocol-vectors");
-        assert!(output.status.success());
-        let root_manifest =
-            fs::read(repo.join("build/protocol-vectors/manifest.json")).expect("root manifest");
-        assert_eq!(root_manifest, first);
-
-        let output = run_generator(&repo, nested);
-        assert!(output.status.success());
-        assert_eq!(fs::read(&nested_manifest).expect("nested manifest"), first);
+        fs::write(&manifest, "stale").expect("replaceable regular manifest");
+        let output = run_generator(&workspace, &binary, &[valid_arg.as_str()]);
+        assert_success(&output, "valid nested overwrite");
+        assert_eq!(fs::read(&manifest).expect("valid nested manifest"), first);
     }
 }
