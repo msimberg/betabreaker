@@ -17,6 +17,20 @@ The MIT option of the dual MIT or Apache-2.0 licence is used.
 
 Copyright (c) The Rust Project Contributors
 
+## serde, serde_core, serde_json, itoa, and zmij
+
+This notice covers serde 1.0.230, serde_core 1.0.230, serde_json 1.0.154,
+itoa 1.0.19, and zmij 1.0.23. The MIT option of each dual MIT or Apache-2.0
+licence and the MIT licence of zmij are used. The packaged LICENSE-MIT files
+contain the common MIT permission text without a named copyright line.
+
+## memchr
+
+This notice covers memchr 2.8.4. The MIT option of its Unlicense or MIT licence
+is used.
+
+Copyright (c) 2015 Andrew Gallant
+
 ## Common MIT permission
 
 Permission is hereby granted, free of charge, to any

@@ -1,8 +1,10 @@
 import type * as AnalysisWasm from "../../build/wasm/analysis.js";
-import type {
-  AdapterErrorCode,
-  WorkerRequest,
-  WorkerResponse,
+import {
+  OPERATIONS,
+  encodeInitializationErrorResponse,
+  encodeReadyResponse,
+  errorMessage,
+  isSafeRequestId,
 } from "./protocol.ts";
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
@@ -15,12 +17,12 @@ async function initialize(): Promise<void> {
     await wasm.default({ module_or_path: "/analysis_bg.wasm" });
     const owner = new wasm.AnalysisOwner();
 
-    workerScope.addEventListener("message", (event: MessageEvent<WorkerRequest>) => {
+    workerScope.addEventListener("message", (event: MessageEvent<unknown>) => {
       handleRequest(owner, event.data);
     });
-    postResponse({ type: "ready" });
+    workerScope.postMessage(encodeReadyResponse());
   } catch (error) {
-    postResponse({ type: "initialization-error", message: errorMessage(error) });
+    workerScope.postMessage(encodeInitializationErrorResponse(describeError(error)));
   }
 }
 
@@ -38,45 +40,71 @@ async function loadGeneratedModule(): Promise<typeof AnalysisWasm> {
   }
 }
 
-function handleRequest(owner: InstanceType<typeof AnalysisWasm.AnalysisOwner>, request: WorkerRequest): void {
-  const requestId = request.requestId;
+function handleRequest(
+  owner: InstanceType<typeof AnalysisWasm.AnalysisOwner>,
+  data: unknown,
+): void {
+  if (typeof data !== "string") {
+    throw new TypeError("The analysis worker accepts JSON text requests only");
+  }
   try {
-    if (request.type === "create") {
-      postResponse({ type: "created", requestId, sessionId: owner.create() });
-      return;
-    }
-    if (request.type === "dispose") {
-      owner.dispose(request.sessionId);
-      postResponse({ type: "disposed", requestId, sessionId: request.sessionId });
-      return;
-    }
-    throw new TypeError("Unknown analysis request");
+    const response = owner.handle(data);
+    workerScope.postMessage(response);
   } catch (error) {
-    postResponse({
-      type: "rejected",
-      requestId,
-      code: rejectionCode(error),
-      message: errorMessage(error),
-    });
+    if (thrownCode(error) === "invalid-request") {
+      throw error;
+    }
+    const rejection = workerErrorResponse(data, error);
+    if (rejection === null) {
+      throw error;
+    }
+    workerScope.postMessage(rejection);
   }
 }
 
-function rejectionCode(error: unknown): AdapterErrorCode | "worker-error" {
-  if (
-    error === "session-exists"
-    || error === "no-session"
-    || error === "session-mismatch"
-    || error === "invalid-session-id"
-  ) {
+function workerErrorResponse(requestText: string, error: unknown): string | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(requestText);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (record.type !== "operation" || !isSafeRequestId(record.requestId)) {
+    return null;
+  }
+  let operation: string | null = null;
+  const command = record.command;
+  if (typeof command === "object" && command !== null && !Array.isArray(command)) {
+    const candidate = (command as Record<string, unknown>).operation;
+    if (typeof candidate === "string" && (OPERATIONS as readonly string[]).includes(candidate)) {
+      operation = candidate;
+    }
+  }
+  return JSON.stringify({
+    type: "rejected",
+    requestId: record.requestId,
+    operation,
+    code: "worker-error",
+    message: errorMessage("worker-error"),
+    sessionId: null,
+    currentRevision: null,
+  });
+}
+
+function thrownCode(error: unknown): string | undefined {
+  if (typeof error === "string") {
     return error;
   }
-  return "worker-error";
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return undefined;
 }
 
-function errorMessage(error: unknown): string {
+function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function postResponse(response: WorkerResponse): void {
-  workerScope.postMessage(response);
 }

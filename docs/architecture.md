@@ -2,70 +2,112 @@
 
 ## Current state
 
-The application is a browser shell for one empty analysis session. It contains
-no video, reconstruction, hold, route, or beta operations.
+The application is a browser shell for one mutable analysis session. The
+session holds six revisioned declaration outputs: evidence, orientation,
+gravity, nominal scale, body profile, and route boundaries. These outputs
+record caller-declared inputs and source/frame/observation metadata. There are
+no captured pixels, reconstructed scenes, routes, hold detections, or plans.
+
+`crates/analysis` owns all mutable session state, validation, revisions,
+retention, and the canonical JSON protocol. Each output is an immutable
+self-contained value. The owner retains only the current output of each kind
+and bounded current evidence registries. Caller-held old output values remain
+inspectable after supersession, disposal, or replacement; old lookups return a
+version or release error instead of retained history.
 
 ## Runtime boundaries
 
 `app/src/main.ts` constructs one module Web Worker and one `AnalysisClient`.
 The entry module exports this client for the page and browser tests. The DOM
-shows initialization state and the current opaque session ID. It changes that
-ID only after the corresponding worker response.
+shows initialization state and the current session ID. It changes that ID only
+after a complete accepted response.
 
-`app/src/analysis-client.ts` owns the worker listeners, startup promise, request
-IDs, and pending operations. Create and dispose requests use the closed unions
-in `app/src/protocol.ts`. Correlated responses match the operation and session
-ID. Late responses for completed requests have no effect. Invalid correlation
-and unexpected worker events terminate the client.
+`app/src/analysis-client.ts` owns the worker listeners, startup promise,
+monotonic request IDs, pending operations, and one authoritative cached
+session snapshot. Requests and responses cross the worker boundary as JSON
+text. `app/src/protocol.ts` contains the TypeScript wire projection, closed
+runtime guards, decimal helpers, and response decoding. Accepted snapshots are
+validated and recursively frozen before atomic cache replacement.
 
-Before Ready, worker and protocol failures reject the startup promise and call
-the initialization-error callback. After Ready, they reject pending work and
-call the fatal-runtime callback. Expected adapter error codes reject only their
-own operation. Intentional close uses no error callback. Every terminal path
-removes the listeners and terminates the same worker. A read-only `readiness`
-projection reports current startup, Ready, or closed state. The host checks this
-projection when startup settles, so a late callback cannot restore Ready after
-close or replace an existing terminal error.
+Expected rejections, including `worker-error`, reject only their pending
+operation. Before Ready, worker and protocol failures reject startup and use
+the initialization-error path. After Ready, protocol faults, invalid
+correlation, malformed messages, and worker error events use the fatal-runtime
+path. Intentional close rejects pending work without an error callback. Every
+terminal path removes listeners and terminates the same worker. On `pagehide`,
+the host closes the client only when `event.persisted` is false, so a cached
+document keeps its worker, Rust owner, client, snapshot, and pending state.
 
-A healthy `NotReadyError` remains visible until actual Ready enables the normal
-controls. `ClientClosedError` and other non-adapter operation failures remain
-visible and disable the controls. Adapter rejections, including `worker-error`,
-remain nonfatal. On `pagehide`, the host closes the client only when
-`event.persisted` is false. A document retained for back/forward cache keeps its
-client, worker, Rust owner, startup result, and pending state. A fresh document
-performs ordinary initialization.
-
-`app/src/worker.ts` loads the generated web-target module and its WASM binary.
-It constructs one adapter owner before it sends Ready or accepts requests.
-Request exceptions become `rejected` responses. Adapter codes remain separate
-from the caught `worker-error` code. Uncaught exceptions outside request
-handling reach the client's fatal worker path.
+`app/src/worker.ts` loads the generated web-target module and WASM binary,
+constructs one adapter owner, and sends the JSON-text `ready` message. It
+passes JSON request text to the adapter. Identified malformed commands and
+domain rejections return correlated JSON rejection text. Unidentifiable
+envelopes make the adapter throw `invalid-request`; the worker lets that fault
+reach the fatal worker path. Unexpected caught adapter exceptions become
+nonfatal `worker-error` rejections.
 
 ## Rust ownership
 
-`crates/analysis` has no external dependencies. `SessionOwner` contains one
-optional empty session and the next session number. Rust generates decimal
-session IDs in increasing order and does not reuse them in one owner. Create
-rejects an active session. Dispose rejects a missing or mismatched session
-without changing the active session. Successful disposal removes the session
-before the worker sends its response.
+`crates/analysis/src/lib.rs` exposes the native semantic records, immutable
+`Output` and `Snapshot` values, and `SessionOwner` operations. Identities are
+typed newtypes with canonical decimal wire forms. `Output` uses immutable
+shared ownership; native callers can keep a strong output independently and
+downgrade it to a weak handle for release checks.
 
-`crates/analysis-wasm` wraps this owner with `wasm-bindgen` 0.2.130. It converts
-native failures to stable error codes and rejects malformed decimal IDs. It
-contains no session state beyond the wrapped native owner.
+`crates/analysis/src/domain.rs` owns the current session, evidence
+registries, dual revision sequences, bounded capacities, and validation.
+Every accepted ordinary mutation increments the global `sessionRevision` once
+and the affected declaration kind once, with the previous same-kind revision
+as parent. Unchanged kinds keep their output values and revisions. Disposal is
+an explicit exception that releases the session at the unchanged old global
+revision. Replacement allocates a fresh session ID before releasing the old
+session and initializes global and per-kind revisions at 1. Rejected commands
+leave registries, counters, revisions, and outputs unchanged.
+
+Source and observation IDs are allocated from checked per-session counters and
+are not reused. Frame IDs contain a source ID and the B1-supplied positive
+`sourceSequence`; A2 preserves admission gaps and does not renumber or allocate
+that ordinal. Frame references validate the parent source first. A bounded FIFO
+set of 128 explicit frame-removal markers proves explicit removal while
+retained; evicted or never-admitted sequences return `unknown-frame`. Source
+capacities are 8 current sources, 128 current frames, 512 current observations,
+and 128 removal markers. Dependent records must be removed before their parent.
+
+`crates/analysis/src/protocol.rs` defines the canonical serde request,
+response, declaration, and rejection types and the `ProtocolHandler`. The
+handler enforces the safe request-ID range and strict increase across
+identified envelopes. A larger identified request ID advances the high-water
+mark before command decoding, so later malformed-command or domain rejection
+consumes that ID. Request IDs require canonical JSON integer tokens without fractional or
+exponent notation. JSON number literals outside the finite `f64` range are
+unidentifiable envelope faults. Unidentifiable envelopes return a protocol
+fault without a response and do not advance the high-water mark. Domain revisions and request
+IDs are separate counters.
+
+`crates/analysis-wasm/src/lib.rs` wraps only `ProtocolHandler`. Its single
+`handle(&str)` method delegates JSON text and maps unidentifiable protocol
+faults to a `JsValue` code string. It holds no session state.
+
+`crates/analysis/src/bin/protocol_vectors.rs` generates deterministic golden
+vectors below `build/protocol-vectors/` from the actual Rust codec and handler.
+Vectors cover every command, accepted result kind, declaration status,
+rejection code, envelope fault, Unicode source-name boundary, and a browser
+transport script. The generator validates the relative output path lexically,
+rejects symbolic-link and non-directory components with filesystem metadata,
+checks canonical containment below the repository build directory, and checks
+the `manifest.json` target before writing. It writes only that manifest file.
+The generator checks required coverage.
 
 ## Build boundaries
 
-The Cargo workspace contains the native and adapter crates. `npm run build:wasm`
-compiles the adapter for `wasm32-unknown-unknown` and writes generated bindings
-to `build/wasm/`. Vite uses that directory as its public asset source and writes
-production files to `build/web/`. The one HTML entry and explicit `main.ts`
-JavaScript entry keep the exported client singleton after tree shaking. The
-worker fetches the generated JavaScript as a public asset and imports a
-temporary object URL, which it revokes after module loading. This keeps Vite's
-development transform away from the generated public module. TypeScript loads
-the generated declaration from the same WASM build output. Generated files are
-not source inputs in Git.
+The Cargo workspace contains the native analysis crate and the WASM adapter.
+`npm run build:protocol` regenerates golden vectors with `--locked`.
+`npm run build:wasm` compiles the adapter for `wasm32-unknown-unknown` and
+writes generated bindings to `build/wasm/`. Vite uses that directory as its
+public asset source and writes production files to `build/web/`. Generated
+vectors stay outside public assets and Git. The worker fetches the generated
+JavaScript as a public asset and imports a temporary object URL, which it
+revokes after module loading.
 
 Development and production-preview checks use independent Playwright-managed
 Vite servers. Both require strict local ports and the Chromium executable set
@@ -73,8 +115,10 @@ by `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
 ## Current limitations
 
-Only local desktop Chromium is tested. The session has no domain content. There
-is no persistence, native host, media input, GPU execution, inference, worker
-pool, or analysis result transport.
+Only local desktop Chromium is tested. The session has declaration outputs and
+evidence metadata only; it has no media decoding, pixels, reconstruction, GPU
+execution, inference, planner, persistence, native host, or analysis result.
+Count limits and the request byte cap are design bounds, not measured workload
+or performance claims.
 
 Decisions are recorded in [decisions](decisions/).

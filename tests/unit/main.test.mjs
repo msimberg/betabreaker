@@ -54,7 +54,7 @@ async function loadHost() {
     }
 
     respond(response) {
-      this.emit("message", { data: response });
+      this.emit("message", { data: JSON.stringify(response) });
     }
   }
 
