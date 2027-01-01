@@ -32,7 +32,6 @@ jobs:
 
       - name: Verify Nix Chromium
         run: |
-        run: |
           nix develop --command bash -c '
             set -euo pipefail
             case "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" in /nix/store/*) ;; *) echo "Chromium is outside /nix/store: $PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" >&2; exit 1 ;; esac
