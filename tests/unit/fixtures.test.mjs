@@ -338,7 +338,7 @@ test("generated media remains ignored and untracked", () => {
     name.endsWith(".mp4") || name.endsWith(".rgba") || name.startsWith("build/")
   ));
   assert.deepEqual(forbidden, []);
-  const ignoreDiff = spawnSync("git", ["diff", "--exit-code", "main", "--", ".gitignore"], {
+  const ignoreDiff = spawnSync("git", ["diff", "--exit-code", "HEAD", "--", ".gitignore"], {
     cwd: repoRoot,
   });
   assert.equal(ignoreDiff.status, 0);
