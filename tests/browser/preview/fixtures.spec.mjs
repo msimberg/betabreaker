@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { build } from "esbuild";
 import {
   manifestNegativeVectors,
   manifestPositiveIntegerFloatVectors,
@@ -12,23 +12,38 @@ import {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const fixtureRoot = path.join(repoRoot, "build", "fixtures");
-const bundleResult = await build({
-  entryPoints: ["app/src/fixtures.ts", "app/src/trace.ts"],
-  outdir: "build/fixture-browser-bundle",
-  bundle: true,
-  write: false,
-  format: "esm",
-  platform: "browser",
-  target: "es2023",
-  absWorkingDir: repoRoot,
-});
-assert.equal(bundleResult.outputFiles.length, 2);
-const fixturesOut = bundleResult.outputFiles.find((file) => path.basename(file.path) === "fixtures.js");
-const traceOut = bundleResult.outputFiles.find((file) => path.basename(file.path) === "trace.js");
-assert.ok(fixturesOut);
-assert.ok(traceOut);
-const fixturesJs = fixturesOut.text;
-const traceJs = traceOut.text;
+const buildRoot = path.join(repoRoot, "build");
+fs.mkdirSync(buildRoot, { recursive: true });
+const tmpOutDir = fs.mkdtempSync(path.join(buildRoot, "fixture-tsc-"));
+let protocolJs;
+let traceJs;
+let fixturesJs;
+try {
+  const transpile = spawnSync("./node_modules/.bin/tsc", [
+    "app/src/protocol.ts",
+    "app/src/trace.ts",
+    "app/src/fixtures.ts",
+    "--outDir",
+    tmpOutDir,
+    "--rootDir",
+    "app/src",
+    "--module",
+    "esnext",
+    "--target",
+    "es2023",
+    "--strict",
+    "--skipLibCheck",
+    "--allowImportingTsExtensions",
+    "--rewriteRelativeImportExtensions",
+  ], { cwd: repoRoot, encoding: "utf8" });
+  assert.equal(transpile.error, undefined);
+  assert.equal(transpile.status, 0, transpile.stderr.slice(0, 2000));
+  protocolJs = fs.readFileSync(path.join(tmpOutDir, "protocol.js"), "utf8");
+  traceJs = fs.readFileSync(path.join(tmpOutDir, "trace.js"), "utf8");
+  fixturesJs = fs.readFileSync(path.join(tmpOutDir, "fixtures.js"), "utf8");
+} finally {
+  fs.rmSync(tmpOutDir, { recursive: true, force: true });
+}
 
 const manifestText = fs.readFileSync(path.join(fixtureRoot, "manifest.json"), "utf8");
 const manifest = JSON.parse(manifestText);
@@ -38,15 +53,20 @@ const negativeVectors = manifestNegativeVectors();
 const positiveFloatVectors = manifestPositiveIntegerFloatVectors();
 
 async function registerModuleRoutes(page) {
-  await page.route("**/__fixture_modules__/fixtures.mjs", (route) => route.fulfill({
+  await page.route("**/__fixture_modules__/protocol.js", (route) => route.fulfill({
     status: 200,
-    contentType: "text/javascript",
-    body: fixturesJs,
+    contentType: "application/javascript",
+    body: protocolJs,
   }));
-  await page.route("**/__fixture_modules__/trace.mjs", (route) => route.fulfill({
+  await page.route("**/__fixture_modules__/trace.js", (route) => route.fulfill({
     status: 200,
-    contentType: "text/javascript",
+    contentType: "application/javascript",
     body: traceJs,
+  }));
+  await page.route("**/__fixture_modules__/fixtures.js", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/javascript",
+    body: fixturesJs,
   }));
 }
 
@@ -64,8 +84,8 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
   await page.goto("/");
   await expect(page.locator("#status")).toHaveText("Ready");
   const result = await page.evaluate(async (input) => {
-    const fixtureMod = await import("/__fixture_modules__/fixtures.mjs");
-    const traceMod = await import("/__fixture_modules__/trace.mjs");
+    const fixtureMod = await import("/__fixture_modules__/fixtures.js");
+    const traceMod = await import("/__fixture_modules__/trace.js");
     const oversizedTrace = traceMod.parseTraceLog(" ".repeat(traceMod.MAX_TRACE_BYTES + 1));
     const manifestResult = fixtureMod.parseFixtureManifest(input.manifestText);
     const positiveTraces = input.traceVectors.positive.map((vector) => ({
