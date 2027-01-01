@@ -439,7 +439,7 @@ fn trace_serialization_enforces_byte_cap() {
     let mut low = 0_usize;
     let mut high = MAX_TRACE_EVENTS;
     while low < high {
-        let middle = low + (high - low + 1) / 2;
+        let middle = low + (high - low).div_ceil(2);
         if trace_with_events(middle).to_json().is_ok() {
             low = middle;
         } else {
