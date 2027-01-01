@@ -396,6 +396,7 @@ fn mux_mp4(payload: &VerifiedPayload, rotation: u32) -> Result<Vec<u8>, String> 
 
     let mut stsc_body = Vec::new();
     push_u32(&mut stsc_body, 1);
+    push_u32(&mut stsc_body, 1);
     push_u32(
         &mut stsc_body,
         u32::try_from(payload.chunks.len()).map_err(|_| "stsc sample count overflow".to_owned())?,
@@ -1542,6 +1543,10 @@ mod tests {
             assert_eq!(stco_size, 20);
             assert_eq!(read_u32(&bytes, stco + 16), 36);
             assert_eq!(mdat + 8, 36);
+            let (stsc, stsc_size) = box_range(&bytes, b"stsc");
+            assert_eq!(stsc_size, 28);
+            assert_eq!(read_u32(&bytes, stsc + 12), 1);
+            assert_eq!(read_u32(&bytes, stsc + 16), 1);
 
             let (tkhd, tkhd_size) = box_range(&bytes, b"tkhd");
             assert_eq!(tkhd_size, 92);
