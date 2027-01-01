@@ -1165,7 +1165,8 @@ function latestSourceId(snapshot: Snapshot): string {
  * The callback receives request text starting with create. Success contains
  * the session ID and snapshots for create plus each accepted operation.
  * Invalid input, request validation, rejected responses, and malformed responses
- * return a failure code. Earlier accepted remote changes are not rolled back.
+ * return a failure code. Mismatched response ID, operation, session, or revision
+ * returns `invalid-format`. Earlier accepted remote changes are not rolled back.
  * Exceptions thrown by `execute` propagate to the caller.
  */
 export async function replayPlanningFixture(
@@ -1195,7 +1196,12 @@ export async function replayPlanningFixture(
   if (createdResponse.type === "rejected") {
     return replayFailure(createdResponse.code);
   }
-  if (createdResponse.type !== "accepted" || createdResponse.result.kind !== "snapshot") {
+  if (createdResponse.type !== "accepted"
+    || createdResponse.requestId !== 1
+    || createdResponse.operation !== "create"
+    || createdResponse.result.kind !== "snapshot"
+    || createdResponse.result.snapshot.sessionId !== createdResponse.sessionId
+    || createdResponse.result.snapshot.sessionRevision !== createdResponse.sessionRevision) {
     return replayFailure("invalid-format");
   }
   sessionId = createdResponse.sessionId;
@@ -1209,16 +1215,18 @@ export async function replayPlanningFixture(
     } catch (error) {
       return validationError(error);
     }
+    const sentRequestId = nextRequestId;
+    const sentOperation = command.operation;
     const requestObject = {
       type: "operation" as const,
-      requestId: nextRequestId,
+      requestId: sentRequestId,
       command,
     };
     const validation = validateRequestValue(requestObject);
     if (!validation.ok) {
       return replayFailure(validation.code);
     }
-    const requestText = encodeOperationRequest(nextRequestId, command);
+    const requestText = encodeOperationRequest(sentRequestId, command);
     nextRequestId += 1;
     const decoded = decodeResponse(await execute(requestText));
     if (!decoded.ok) {
@@ -1228,10 +1236,23 @@ export async function replayPlanningFixture(
     if (response.type === "rejected") {
       return replayFailure(response.code);
     }
-    if (response.type !== "accepted" || !("snapshot" in response.result)) {
+    if (response.type !== "accepted"
+      || response.requestId !== sentRequestId
+      || response.operation !== sentOperation
+      || response.sessionId !== sessionId
+      || !("snapshot" in response.result)) {
       return replayFailure("invalid-format");
     }
     const snapshot = response.result.snapshot;
+    const nextRevision = parsePositiveU64(response.sessionRevision);
+    const currentRevision = parsePositiveU64(expectedRevision);
+    if (snapshot.sessionId !== sessionId
+      || response.sessionRevision !== snapshot.sessionRevision
+      || nextRevision === null
+      || currentRevision === null
+      || nextRevision !== currentRevision + 1n) {
+      return replayFailure("invalid-format");
+    }
     try {
       if (step.operation === "declare-source") {
         sourceIds.push(latestSourceId(snapshot));

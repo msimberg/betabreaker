@@ -144,7 +144,34 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
         } finally {
           owner.free();
         }
-        plans.push({ name: fixture.name, replay, requests });
+        const tamperResults = [];
+        if (planIndex === 0) {
+          for (const mode of ["requestId", "sessionId"]) {
+            const tamperOwner = new wasm.AnalysisOwner();
+            try {
+              let index = 0;
+              const result = await fixtureMod.replayPlanningFixture(fixture, (requestText) => {
+                const responseText = tamperOwner.handle(requestText);
+                const current = index;
+                index += 1;
+                if (current !== 1) return responseText;
+                const response = JSON.parse(responseText);
+                if (mode === "requestId") {
+                  response.requestId = 999999;
+                } else {
+                  response.sessionId = "99";
+                }
+                const tamperedText = JSON.stringify(response);
+                if (tamperedText === responseText) throw new Error("response tamper was vacuous");
+                return tamperedText;
+              });
+              tamperResults.push({ mode, result });
+            } finally {
+              tamperOwner.free();
+            }
+          }
+        }
+        plans.push({ name: fixture.name, replay, requests, tamperResults });
       }
     } finally {
       URL.revokeObjectURL(blobUrl);
@@ -220,6 +247,10 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
 
   for (const [planIndex, plan] of result.plans.entries()) {
     assert.equal(plan.replay.ok, true, plan.name);
+    assert.equal(plan.tamperResults.length, planIndex === 0 ? 2 : 0);
+    for (const tamper of plan.tamperResults) {
+      assert.deepEqual(tamper.result, { ok: false, code: "invalid-format" }, `${plan.name} ${tamper.mode}`);
+    }
     const golden = planningGolden.plans[planIndex];
     assert.equal(plan.requests.length, golden.steps.length);
     for (const [stepIndex, requestText] of plan.requests.entries()) {
@@ -298,45 +329,135 @@ test("HTML video applies display rotation duration and expected panel colours", 
 
 test("VideoDecoder reads sample tables timestamps and coded panel colours", async ({ page }) => {
   await page.goto("/");
+  const timingFields = (timing) => timing.map((sample) => ({
+    timestampMicroseconds: sample.timestampMicroseconds,
+    durationMicroseconds: sample.durationMicroseconds,
+    sampleType: sample.sampleType,
+  }));
   for (const video of manifest.videos) {
     const bytes = Array.from(fs.readFileSync(path.join(fixtureRoot, video.file)));
     const decoded = await page.evaluate(async (input) => {
       const bytes = Uint8Array.from(input.bytes);
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const u32 = (offset) => view.getUint32(offset);
-      const ascii = (offset) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-      const child = (start, end, kind) => {
-        let position = start;
-        while (position + 8 <= end) {
-          const size = u32(position);
-          if (size < 8 || position + size > end) throw new Error("invalid MP4 box size");
-          if (ascii(position + 4) === kind) return { start: position, size };
-          position += size;
+      const deriveSampleTiming = (inputBytes) => {
+        const view = new DataView(inputBytes.buffer, inputBytes.byteOffset, inputBytes.byteLength);
+        const u32 = (offset) => view.getUint32(offset);
+        const ascii = (offset) => String.fromCharCode(...inputBytes.subarray(offset, offset + 4));
+        const boxes = (start, end) => {
+          const result = [];
+          let position = start;
+          while (position + 8 <= end) {
+            const size = u32(position);
+            if (size < 8 || position + size > end) throw new Error("invalid MP4 box size");
+            result.push({ start: position, size, type: ascii(position + 4) });
+            position += size;
+          }
+          if (position !== end) throw new Error("truncated MP4 box");
+          return result;
+        };
+        const child = (start, end, kind) => {
+          const found = boxes(start, end).find((box) => box.type === kind);
+          if (!found) throw new Error(`missing MP4 box ${kind}`);
+          return found;
+        };
+        const moov = child(0, inputBytes.byteLength, "moov");
+        const tracks = boxes(moov.start + 8, moov.start + moov.size)
+          .filter((box) => box.type === "trak");
+        let selected = null;
+        for (const trak of tracks) {
+          const mdia = child(trak.start + 8, trak.start + trak.size, "mdia");
+          const minf = child(mdia.start + 8, mdia.start + mdia.size, "minf");
+          const stbl = child(minf.start + 8, minf.start + minf.size, "stbl");
+          const stsd = child(stbl.start + 8, stbl.start + stbl.size, "stsd");
+          const avc1 = boxes(stsd.start + 16, stsd.start + stsd.size)
+            .find((box) => box.type === "avc1");
+          if (avc1) {
+            selected = { mdia, stbl, avc1 };
+            break;
+          }
         }
-        throw new Error(`missing MP4 box ${kind}`);
+        if (!selected) throw new Error("missing avc1 video track");
+        const { mdia, stbl, avc1 } = selected;
+        const mdhd = child(mdia.start + 8, mdia.start + mdia.size, "mdhd");
+        if (inputBytes[mdhd.start + 8] !== 0) throw new Error("unsupported mdhd version");
+        const timescale = u32(mdhd.start + 20);
+        if (timescale === 0) throw new Error("invalid mdhd timescale");
+        const stblEnd = stbl.start + stbl.size;
+        const stco = child(stbl.start + 8, stblEnd, "stco");
+        const stsz = child(stbl.start + 8, stblEnd, "stsz");
+        const stts = child(stbl.start + 8, stblEnd, "stts");
+        const avcc = child(avc1.start + 86, avc1.start + avc1.size, "avcC");
+        const description = inputBytes.slice(avcc.start + 8, avcc.start + avcc.size);
+        const chunkOffset = u32(stco.start + 16);
+        const sampleCount = u32(stsz.start + 16);
+        const sampleSizes = Array.from(
+          { length: sampleCount },
+          (_, index) => u32(stsz.start + 20 + index * 4),
+        );
+        const deltas = [];
+        const sttsEntries = u32(stts.start + 12);
+        for (let index = 0; index < sttsEntries; index += 1) {
+          const count = u32(stts.start + 16 + index * 8);
+          const delta = u32(stts.start + 20 + index * 8);
+          for (let sample = 0; sample < count; sample += 1) deltas.push(delta);
+        }
+        if (deltas.length !== sampleCount) throw new Error("stts and stsz sample counts differ");
+        const stss = boxes(stbl.start + 8, stblEnd).find((box) => box.type === "stss");
+        const syncSamples = stss === undefined ? null : new Set(
+          Array.from(
+            { length: u32(stss.start + 12) },
+            (_, index) => u32(stss.start + 16 + index * 4),
+          ),
+        );
+        const scale = BigInt(timescale);
+        let ticks = 0n;
+        const timing = deltas.map((delta, index) => {
+          const duration = BigInt(delta) * 1_000_000n / scale;
+          const timestamp = ticks * 1_000_000n / scale;
+          ticks += BigInt(delta);
+          return {
+            timestampMicroseconds: String(timestamp),
+            durationMicroseconds: String(duration),
+            sampleType: syncSamples === null || syncSamples.has(index + 1) ? "key" : "delta",
+            timestamp: Number(timestamp),
+            duration: Number(duration),
+          };
+        });
+        const samples = [];
+        let sampleOffset = chunkOffset;
+        for (const size of sampleSizes) {
+          samples.push(inputBytes.slice(sampleOffset, sampleOffset + size));
+          sampleOffset += size;
+        }
+        return {
+          timing,
+          samples,
+          description,
+          firstDeltaOffset: stts.start + 20,
+          firstSyncOffset: stss === undefined ? null : stss.start + 16,
+        };
       };
-      const moov = child(0, bytes.byteLength, "moov");
-      const trak = child(moov.start + 8, moov.start + moov.size, "trak");
-      const mdia = child(trak.start + 8, trak.start + trak.size, "mdia");
-      const minf = child(mdia.start + 8, mdia.start + mdia.size, "minf");
-      const stbl = child(minf.start + 8, minf.start + minf.size, "stbl");
-      const stblEnd = stbl.start + stbl.size;
-      const stco = child(stbl.start + 8, stblEnd, "stco");
-      const stsz = child(stbl.start + 8, stblEnd, "stsz");
-      const stsd = child(stbl.start + 8, stblEnd, "stsd");
-      const avc1 = child(stsd.start + 16, stsd.start + stsd.size, "avc1");
-      const avcc = child(avc1.start + 86, avc1.start + avc1.size, "avcC");
-      const description = bytes.slice(avcc.start + 8, avcc.start + avcc.size);
-      const chunkOffset = u32(stco.start + 16);
-      const sampleCount = u32(stsz.start + 16);
-      const sampleSizes = Array.from({ length: sampleCount }, (_, index) => u32(stsz.start + 20 + index * 4));
-      const samples = [];
-      let sampleOffset = chunkOffset;
-      for (const size of sampleSizes) {
-        samples.push(bytes.slice(sampleOffset, sampleOffset + size));
-        sampleOffset += size;
-      }
-
+      const derived = deriveSampleTiming(bytes);
+      const expected = input.video.frames.map((frame) => ({
+        timestampMicroseconds: frame.timestampMicroseconds,
+        durationMicroseconds: frame.durationMicroseconds,
+        sampleType: frame.sampleType,
+      }));
+      const corruptedDelta = bytes.slice();
+      new DataView(
+        corruptedDelta.buffer,
+        corruptedDelta.byteOffset,
+        corruptedDelta.byteLength,
+      ).setUint32(derived.firstDeltaOffset, 41000);
+      const corruptedTiming = deriveSampleTiming(corruptedDelta).timing;
+      if (derived.firstSyncOffset === null) throw new Error("missing stss");
+      const corruptedSync = bytes.slice();
+      new DataView(
+        corruptedSync.buffer,
+        corruptedSync.byteOffset,
+        corruptedSync.byteLength,
+      ).setUint32(derived.firstSyncOffset, 2);
+      const corruptedTypes = deriveSampleTiming(corruptedSync).timing
+        .map((sample) => sample.sampleType);
       const canvas = document.createElement("canvas");
       canvas.width = 64;
       canvas.height = 48;
@@ -384,14 +505,14 @@ test("VideoDecoder reads sample tables timestamps and coded panel colours", asyn
           codec: "avc1.42001f",
           codedWidth: 64,
           codedHeight: 48,
-          description,
+          description: derived.description,
         });
-        for (const [index, data] of samples.entries()) {
-          const expectation = input.video.frames[index];
+        for (const [index, data] of derived.samples.entries()) {
+          const sample = derived.timing[index];
           const chunk = new EncodedVideoChunk({
-            type: expectation.sampleType,
-            timestamp: Number(expectation.timestampMicroseconds),
-            duration: Number(expectation.durationMicroseconds),
+            type: sample.sampleType,
+            timestamp: sample.timestamp,
+            duration: sample.duration,
             data,
           });
           decoder.decode(chunk);
@@ -399,16 +520,26 @@ test("VideoDecoder reads sample tables timestamps and coded panel colours", asyn
         await decoder.flush();
         if (callbackError) throw callbackError;
         if (decoderError) throw decoderError;
-        return frames;
+        return {
+          frames,
+          derived: derived.timing,
+          expected,
+          corruptedTiming,
+          originalTypes: derived.timing.map((sample) => sample.sampleType),
+          corruptedTypes,
+        };
       } finally {
         if (decoder.state !== "closed") decoder.close();
       }
     }, { bytes, video });
 
-    assert.equal(decoded.length, 4, video.file);
-    assert.deepEqual(decoded.map((frame) => frame.timestamp), [0, 40000, 90000, 123456]);
-    assert.deepEqual(decoded.map((frame) => frame.duration), [40000, 50000, 33456, 40000]);
-    for (const [frameIndex, frame] of decoded.entries()) {
+    assert.equal(decoded.frames.length, 4, video.file);
+    assert.deepEqual(timingFields(decoded.derived), decoded.expected, video.file);
+    assert.notDeepEqual(timingFields(decoded.corruptedTiming), decoded.expected, video.file);
+    assert.notDeepEqual(decoded.corruptedTypes, decoded.originalTypes, video.file);
+    assert.deepEqual(decoded.frames.map((frame) => frame.timestamp), [0, 40000, 90000, 123456]);
+    assert.deepEqual(decoded.frames.map((frame) => frame.duration), [40000, 50000, 33456, 40000]);
+    for (const [frameIndex, frame] of decoded.frames.entries()) {
       for (const [panelIndex, panel] of frame.panels.entries()) {
         assertClose(panel.actual, panel.expected, panel.tolerance, `${video.file} frame ${frameIndex} panel ${panelIndex}`);
       }

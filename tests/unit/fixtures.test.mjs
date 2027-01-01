@@ -358,6 +358,67 @@ test("planning replay matches every golden request and snapshot", async () => {
     }
     assert.equal(index, plan.steps.length);
   }
+  const fixture = manifest.planningFixtures[0];
+  const plan = golden.plans[0];
+  const goldenExecutor = () => {
+    let index = 0;
+    return (requestText) => {
+      const step = plan.steps[index];
+      assert.ok(step);
+      assert.deepEqual(JSON.parse(requestText), JSON.parse(step.requestText));
+      index += 1;
+      return step.responseText;
+    };
+  };
+  const baseline = await replayPlanningFixture(fixture, goldenExecutor());
+  assert.equal(baseline.ok, true);
+  if (baseline.ok) {
+    assert.deepEqual(
+      baseline.snapshots,
+      plan.steps.map((step) => JSON.parse(step.responseText).result.snapshot),
+    );
+  }
+
+  const replayTampered = async (target, mutate) => {
+    let index = 0;
+    return replayPlanningFixture(fixture, (requestText) => {
+      const step = plan.steps[index];
+      assert.ok(step);
+      assert.deepEqual(JSON.parse(requestText), JSON.parse(step.requestText));
+      const goldenText = step.responseText;
+      const text = index === target ? JSON.stringify(mutate(JSON.parse(goldenText))) : goldenText;
+      if (index === target) assert.notEqual(text, goldenText);
+      index += 1;
+      return text;
+    });
+  };
+  const expectedFailure = { ok: false, code: "invalid-format" };
+  assert.deepEqual(await replayTampered(0, (response) => {
+    response.requestId = 999999;
+    return response;
+  }), expectedFailure);
+  assert.deepEqual(await replayTampered(0, (response) => {
+    response.operation = "get-current";
+    return response;
+  }), expectedFailure);
+  assert.deepEqual(await replayTampered(1, (response) => {
+    response.requestId = 999999;
+    return response;
+  }), expectedFailure);
+  assert.deepEqual(await replayTampered(1, (response) => {
+    response.operation = "get-current";
+    return response;
+  }), expectedFailure);
+  assert.deepEqual(await replayTampered(1, (response) => {
+    response.sessionId = "99";
+    return response;
+  }), expectedFailure);
+  assert.deepEqual(await replayTampered(1, (response) => {
+    const previousRevision = JSON.parse(plan.steps[0].responseText).sessionRevision;
+    response.sessionRevision = previousRevision;
+    response.result.snapshot.sessionRevision = previousRevision;
+    return response;
+  }), expectedFailure);
 });
 
 test("invalid planning input returns before execution", async () => {
