@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 analysis = { path = "../analysis" }
+# Must match wasm-bindgen-cli in the Nix shell so generated JS matches the WASM adapter.
 wasm-bindgen = "=0.2.130"

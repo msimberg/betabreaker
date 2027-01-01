@@ -1,5 +1,7 @@
 import { defineConfig } from "vite";
 
+// The package.json esbuild override selects a patched release in Vite's supported
+// range. Keep it until Vite's own dependency range includes that fix.
 export default defineConfig({
   root: "app",
   publicDir: "../build/wasm",
