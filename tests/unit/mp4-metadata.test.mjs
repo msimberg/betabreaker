@@ -216,6 +216,56 @@ function expectCode(bytes, code) {
   );
 }
 
+function boxView(bytes) {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function directChildren(bytes) {
+  const children = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    assert.ok(offset + 8 <= bytes.length);
+    const size = boxView(bytes).getUint32(offset);
+    assert.ok(size >= 8 && offset + size <= bytes.length);
+    children.push({ start: offset, size });
+    offset += size;
+  }
+  return children;
+}
+
+function replaceChildBox(bytes, targetStart, replacement) {
+  const children = directChildren(bytes.subarray(8));
+  let replaced = false;
+  const updated = children.map((child) => {
+    const start = child.start + 8;
+    const end = start + child.size;
+    if (start === targetStart) {
+      replaced = true;
+      return replacement;
+    }
+    if (targetStart > start && targetStart < end) {
+      replaced = true;
+      return replaceChildBox(bytes.slice(start, end), targetStart - start, replacement);
+    }
+    return bytes.slice(start, end);
+  });
+  assert.equal(replaced, true);
+  const type = String.fromCharCode(...bytes.subarray(4, 8));
+  return box(type, concat(...updated));
+}
+
+function replaceStsdInMovie(movie, trackStsdIndex, replacement) {
+  const moovStart = boxOffsets(movie, "moov")[0];
+  const moovEnd = moovStart + boxView(movie).getUint32(moovStart);
+  const stsdStart = boxOffsets(movie, "stsd")[trackStsdIndex];
+  const moov = replaceChildBox(
+    movie.slice(moovStart, moovEnd),
+    stsdStart - moovStart,
+    replacement,
+  );
+  return concat(movie.slice(0, moovStart), moov, movie.slice(moovEnd));
+}
+
 test("canonical rotations determine display dimensions and track metadata", () => {
   for (const rotation of [0, 90, 180, 270]) {
     const result = inspectMp4(readerFor(makeMovie({ rotation })));
@@ -315,4 +365,64 @@ test("invalid timescales matrices dimensions and required tracks are rejected", 
   const mismatch = makeMovie();
   patchU16(mismatch, boxOffsets(mismatch, "stsd")[1], 40, 32);
   expectCode(mismatch, "dimension-mismatch");
+});
+
+test("stsd sample entries enforce declared bounds and counts", () => {
+  const baseline = makeMovie();
+  const baselineStsdStart = boxOffsets(baseline, "stsd")[1];
+  const baselineStsd = baseline.slice(
+    baselineStsdStart,
+    baselineStsdStart + boxView(baseline).getUint32(baselineStsdStart),
+  );
+  const rebuilt = replaceStsdInMovie(baseline, 1, baselineStsd);
+  assert.deepEqual(inspectMp4(readerFor(rebuilt)), inspectMp4(readerFor(baseline)));
+
+  for (const trackIndex of [0, 1]) {
+    const movie = makeMovie();
+    patchU32(movie, boxOffsets(movie, "stsd")[trackIndex], 8, 200);
+    expectCode(movie, "box-out-of-bounds");
+  }
+
+  const secondEntry = makeMovie();
+  const secondStsd = boxOffsets(secondEntry, "stsd")[1];
+  patchU32(secondEntry, secondStsd, 4, 2);
+  patchU32(secondEntry, secondStsd, 8, 36);
+  patchU32(secondEntry, secondStsd, 44, 200);
+  secondEntry.set(ascii("free"), secondStsd + 8 + 48);
+  expectCode(secondEntry, "box-out-of-bounds");
+
+  const emptyStsd = box("stsd", full(0, 0, u32(0)));
+  const emptyAudio = replaceStsdInMovie(makeMovie(), 0, emptyStsd);
+  const audioResult = inspectMp4(readerFor(emptyAudio));
+  assert.equal(audioResult.mediaFormat.audioCodec, null);
+  assert.equal(audioResult.tracks[0].codec, null);
+  expectCode(replaceStsdInMovie(makeMovie(), 1, emptyStsd), "missing-codec");
+
+  const trailingBase = makeMovie();
+  const trailingStart = boxOffsets(trailingBase, "stsd")[1];
+  const trailingSize = boxView(trailingBase).getUint32(trailingStart);
+  const trailingStsd = box(
+    "stsd",
+    concat(
+      trailingBase.slice(trailingStart + 8, trailingStart + trailingSize),
+      new Uint8Array(4),
+    ),
+  );
+  expectCode(replaceStsdInMovie(trailingBase, 1, trailingStsd), "truncated-box");
+
+  const smallEntry = box("stsd", full(0, 0, concat(u32(1), u32(4), ascii("mp4a"))));
+  expectCode(replaceStsdInMovie(makeMovie(), 0, smallEntry), "invalid-box-size");
+
+  const entry35 = concat(u32(35), ascii("hvc1"), new Uint8Array(27));
+  const stsd35 = box("stsd", full(0, 0, concat(u32(1), entry35)));
+  expectCode(replaceStsdInMovie(makeMovie(), 1, stsd35), "truncated-field");
+
+  const entry36 = new Uint8Array(36);
+  entry36.set(u32(36), 0);
+  entry36.set(ascii("hvc1"), 4);
+  entry36.set(u16(64), 32);
+  entry36.set(u16(48), 34);
+  const stsd36 = box("stsd", full(0, 0, concat(u32(1), entry36)));
+  const boundaryResult = inspectMp4(readerFor(replaceStsdInMovie(makeMovie(), 1, stsd36)));
+  assert.equal(boundaryResult.mediaFormat.videoCodec, "hvc1");
 });

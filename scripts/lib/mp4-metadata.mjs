@@ -109,23 +109,43 @@ function parseTkhd(bytes) {
 }
 
 function parseStsd(bytes) {
-  if (bytes.length < 16) {
-    fail("truncated-field", "stsd is truncated");
+  if (bytes.length < 8) {
+    fail("truncated-field", "stsd header is truncated");
   }
   const view = dataView(bytes);
   const entryCount = view.getUint32(4);
-  if (entryCount === 0) {
-    return { codec: null, entrySize: 0, width: null, height: null };
-  }
-  const entrySize = view.getUint32(8);
-  const codec = ascii(bytes, 12);
+  let codec = null;
+  let firstEntrySize = 0;
   let width = null;
   let height = null;
-  if (bytes.length >= 44) {
-    width = view.getUint16(40);
-    height = view.getUint16(42);
+  let entryOffset = 8;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (entryOffset + 8 > bytes.length) {
+      fail("truncated-field", "stsd sample entry header is truncated");
+    }
+    const size = view.getUint32(entryOffset);
+    if (size < 8) {
+      fail("invalid-box-size", "stsd sample entry box size is too small");
+    }
+    const entryEnd = entryOffset + size;
+    if (entryEnd > bytes.length) {
+      fail("box-out-of-bounds", "stsd sample entry extends past stsd");
+    }
+    const format = ascii(bytes, entryOffset + 4);
+    if (index === 0) {
+      codec = format;
+      firstEntrySize = size;
+      if (size >= 36) {
+        width = view.getUint16(entryOffset + 32);
+        height = view.getUint16(entryOffset + 34);
+      }
+    }
+    entryOffset = entryEnd;
   }
-  return { codec, entrySize, width, height };
+  if (entryOffset !== bytes.length) {
+    fail("truncated-box", "stsd entries do not fill stsd");
+  }
+  return { codec, entrySize: firstEntrySize, width, height };
 }
 
 function parseFtyp(bytes) {
