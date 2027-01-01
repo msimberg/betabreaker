@@ -1,5 +1,5 @@
 {
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/c0e0185d28c3e3e945c9a937dc59cc1f7ea5c684";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs = { nixpkgs, ... }:
     let
