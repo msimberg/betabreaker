@@ -1236,6 +1236,12 @@ fn normalize_json_integers(value: &mut Value) {
                 && (0.0..=4_294_967_295.0).contains(&float)
             {
                 *value = Value::from(float as u64);
+            } else if let Some(float) = number.as_f64()
+                && float.is_finite()
+                && float.fract() == 0.0
+                && (-2_147_483_648.0..0.0).contains(&float)
+            {
+                *value = Value::from(float as i64);
             }
         }
         Value::Array(values) => {

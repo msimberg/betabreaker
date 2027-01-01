@@ -145,6 +145,25 @@ export function manifestPositiveIntegerFloatVectors() {
   const baseText = serialized(baseManifest());
   const negativeZero = baseManifest();
   negativeZero.videos[0].frames[0].expectedPanels[0].sampleRegion.x = -0;
+  const negativeMatrix = baseManifest();
+  const video = negativeMatrix.videos[0];
+  video.rotationDegrees = 90;
+  video.displayWidth = 48;
+  video.displayHeight = 64;
+  video.tkhdMatrix = [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824];
+  for (const index of [1, 3]) {
+    video.frames[0].expectedPanels[index].sampleRegion.x = 47;
+  }
+  const matrixFragment = '"tkhdMatrix":[0,65536,0,-65536,0,0,0,0,1073741824]';
+  const floatMatrixFragment = '"tkhdMatrix":[0.0,65536.0,0.0,-65536.0,0.0,0.0,0.0,0.0,1073741824.0]';
+  const negativeMatrixText = serialized(negativeMatrix);
+  if (!negativeMatrixText.includes(matrixFragment)) {
+    throw new Error("rotation matrix fragment is missing");
+  }
+  const negativeMatrixInput = negativeMatrixText.replace(matrixFragment, floatMatrixFragment);
+  if (!negativeMatrixInput.includes("-65536.0")) {
+    throw new Error("negative matrix float token is missing");
+  }
   return [
     {
       name: "format-float",
@@ -155,5 +174,6 @@ export function manifestPositiveIntegerFloatVectors() {
       input: baseText.replace('"width":64,', '"width":64.0,'),
     },
     { name: "negative-zero-region", input: serialized(negativeZero) },
+    { name: "negative-matrix-float", input: negativeMatrixInput },
   ];
 }

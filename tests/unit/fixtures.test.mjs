@@ -236,6 +236,16 @@ test("manifest negative and integer-float vectors preserve cross-language codes"
       if (vector.name === "negative-zero-region") {
         expected.videos[0].frames[0].expectedPanels[0].sampleRegion.x = 0;
       }
+      if (vector.name === "negative-matrix-float") {
+        const video = expected.videos[0];
+        video.rotationDegrees = 90;
+        video.displayWidth = 48;
+        video.displayHeight = 64;
+        video.tkhdMatrix = [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824];
+        for (const index of [1, 3]) {
+          video.frames[0].expectedPanels[index].sampleRegion.x = 47;
+        }
+      }
       assert.deepEqual(result.value, expected, vector.name);
       assert.equal(Object.is(result.value.videos[0].frames[0].expectedPanels[0].sampleRegion.x, -0), false);
     }

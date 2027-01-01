@@ -188,6 +188,34 @@ fn manifest_accepts_integer_valued_float_numbers() {
             .x,
         0
     );
+
+    let mut rotated = base_manifest_value();
+    rotated["videos"][0]["rotationDegrees"] = json!(90);
+    rotated["videos"][0]["displayWidth"] = json!(48);
+    rotated["videos"][0]["displayHeight"] = json!(64);
+    rotated["videos"][0]["tkhdMatrix"] = json!([
+        0.0,
+        65536.0,
+        0.0,
+        -65536.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1073741824.0
+    ]);
+    for index in [1, 3] {
+        rotated["videos"][0]["frames"][0]["expectedPanels"][index]["sampleRegion"]["x"] = json!(47);
+    }
+    let rotated_text = serde_json::to_string(&rotated).expect("rotated manifest serializes");
+    assert!(rotated_text.contains("-65536.0"));
+    let parsed = FixtureManifest::from_json(&rotated_text).expect("negative matrix float accepted");
+    let mut expected_value = rotated.clone();
+    expected_value["videos"][0]["tkhdMatrix"] =
+        json!([0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824]);
+    let expected: FixtureManifest =
+        serde_json::from_value(expected_value).expect("rotated typed value");
+    assert_eq!(parsed, expected);
 }
 
 fn full_plan() -> PlanningFixture {
