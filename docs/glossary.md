@@ -47,9 +47,9 @@ source-qualified frame ID and a half-open top-left pixel region.
 
 ## Source sequence
 
-The positive u64 ordinal assigned by B1 for one observed source frame and
-preserved by B2 through admission gaps. A2 stores admitted values and never
-renumbers or allocates this ordinal.
+The positive u64 ordinal assigned by the source input adapter for one observed
+source frame and preserved through frame-admission gaps. The session owner
+stores admitted values and never renumbers or allocates this ordinal.
 
 ## Frame-removal marker
 
@@ -60,8 +60,8 @@ A bounded FIFO record proving that an explicit frame removal occurred. At most
 ## Deferred binding
 
 An explicit unresolved downstream identity (`binding: "deferred"`) for a
-scene, route, or hold reference together with an exact opaque revision. A2
-validates and stores the binding without resolving it.
+scene, route, or hold reference together with an exact opaque revision. The
+session owner validates and stores the binding without resolving it.
 
 ## Golden vector
 

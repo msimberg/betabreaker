@@ -65,13 +65,14 @@ session and initializes global and per-kind revisions at 1. Rejected commands
 leave registries, counters, revisions, and outputs unchanged.
 
 Source and observation IDs are allocated from checked per-session counters and
-are not reused. Frame IDs contain a source ID and the B1-supplied positive
-`sourceSequence`; A2 preserves admission gaps and does not renumber or allocate
-that ordinal. Frame references validate the parent source first. A bounded FIFO
-set of 128 explicit frame-removal markers proves explicit removal while
-retained; evicted or never-admitted sequences return `unknown-frame`. Source
-capacities are 8 current sources, 128 current frames, 512 current observations,
-and 128 removal markers. Dependent records must be removed before their parent.
+are not reused. Frame IDs contain a source ID and a source-assigned positive
+`sourceSequence`. The session owner preserves admission gaps and does not
+renumber or allocate that ordinal. Frame references validate the parent source
+first. A bounded FIFO set of 128 explicit frame-removal markers proves explicit
+removal while retained; evicted or never-admitted sequences return
+`unknown-frame`. Source capacities are 8 current sources, 128 current frames,
+512 current observations, and 128 removal markers. Dependent records must be
+removed before their parent.
 
 `crates/analysis/src/protocol.rs` defines the canonical serde request,
 response, declaration, and rejection types and the `ProtocolHandler`. The
