@@ -220,7 +220,8 @@ impl Operation {
 }
 
 /// A kebab-case rejection code.
-/// Unknown and released variants distinguish absent history from retained history.
+/// Frame pairs separate missing and retained removal markers. Revision pairs
+/// separate future and superseded numbers.
 /// Capacity variants report source, frame, or observation registry limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
