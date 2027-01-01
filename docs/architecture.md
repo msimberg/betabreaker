@@ -99,6 +99,15 @@ checks canonical containment below the repository build directory, and checks
 the `manifest.json` target before writing. It writes only that manifest file.
 The generator checks required coverage.
 
+`crates/analysis/src/fixture.rs` and `crates/analysis/src/trace.rs` own canonical
+fixture manifests and passive trace records. Fixture loaders validate decimal
+strings, dimensions, paths, byte lengths, and SHA-256 digests. Planning fixtures
+apply explicit `synthetic` sources through fresh `SessionOwner` and
+`ProtocolHandler` instances. Trace events hold caller-measured counters and
+monotonic non-negative timestamps with optional session and output revision
+references. Pure byte parsers work on native and WASM targets. Native filesystem
+loaders reject symbolic links and invalid paths. Trace records are measurement
+data and are never replayed into session state.
 ## Build boundaries
 
 The Cargo workspace contains the native analysis crate and the WASM adapter.
@@ -114,11 +123,28 @@ Development and production-preview checks use independent Playwright-managed
 Vite servers. Both require strict local ports and the Chromium executable set
 by `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
 
+`npm run build:fixtures` uses two Chromium WebCodecs software-encode passes over
+an intercepted HTTPS origin and the native `fixture_vectors` MP4 muxer. It writes
+three colour-panel videos, two literal RGBA files, a manifest, and planning and
+trace golden vectors below the gitignored `build/fixtures/` directory.
+`npm run test:unit` and `npm run test:browser` regenerate these files. Rust tests
+build their own inputs and do not read them. This directory stays outside the
+Vite `publicDir` and `build/web/`.
+
+`app/src/fixtures.ts` and `app/src/trace.ts` are pure typechecked projections.
+`app/src/main.ts` and `app/src/worker.ts` do not import them. Preview tests bundle
+them in memory and use isolated WASM owners.
+
+Manual `npm run inspect:real-wall` reads caller-supplied ignored local video and
+metadata paths. It checks bounded MP4 container slices and a streaming SHA-256
+digest, then writes one ignored JSON metadata file atomically. It creates no
+derived media and makes no decoding or suitability claim.
 ## Current limitations
 
-Only local desktop Chromium is tested. The session has declaration outputs and
-evidence metadata only; it has no media decoding, pixels, reconstruction, GPU
-execution, inference, planner, persistence, native host, or analysis result.
+Only local desktop Chromium is tested. The application session has declaration
+outputs and evidence metadata only; it has no runtime media decoding, pixels,
+reconstruction, GPU execution, inference, planner, persistence, native host, or
+analysis result.
 Count limits and the request byte cap are design bounds, not measured workload
 or performance claims.
 

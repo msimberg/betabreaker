@@ -75,3 +75,30 @@ real WASM transport.
 The current browser page that exposes only worker readiness, session creation
 and disposal, and truthful error state. It presents no fabricated frame, wall,
 route, or beta-plan result.
+
+## Synthetic fixture
+
+Explicit caller-supplied test input regenerated deterministically under
+`build/fixtures/`. Sources from planning fixtures use source kind `synthetic` and
+are never supplied automatically to an `Analysis session`.
+
+## Colour-panel video fixture
+
+A small encoded MP4 fixture with known panel colours, a container rotation
+matrix, display dimensions, integer-microsecond timestamps, and expected sample
+colours with per-channel tolerances. Lossy tolerances apply to RGB channels.
+Sample alpha stays 255.
+
+## Literal RGBA fixture
+
+An uncompressed top-to-bottom `rgba8` fixture with an explicit byte stride and
+exact source alpha bytes. File integrity is checked by byte length and SHA-256.
+This fixture is distinct from a canonical display frame because decoding
+adapters normalize alpha only when their own contract requires it.
+
+## Trace record
+
+Passive measurement data that associates event timestamps and structured
+counters with a session ID and an optional `Session revision` or `Output revision`
+reference. Trace records are read and checked through trace interfaces and are
+never replayed as domain commands.
