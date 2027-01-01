@@ -1,12 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-async function entryModuleUrl(page) {
-  const source = await page.locator('script[type="module"]').getAttribute("src");
-  if (!source) {
-    throw new Error("The entry module script is missing");
-  }
-  return new URL(source, page.url()).href;
-}
+import { entryModuleUrl } from "../entry-module.mjs";
 
 async function loadClient(page) {
   const url = await entryModuleUrl(page);
