@@ -1,0 +1,58 @@
+name: CI
+
+'on':
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ github.token }}
+
+      - name: Install npm dependencies
+        run: nix develop --command npm ci
+
+      - name: Verify Nix Chromium
+        run: |
+          set -euo pipefail
+          nix develop --command bash -c '
+            set -euo pipefail
+            echo "CHROMIUM_CONFIGURED=$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
+            echo "CHROMIUM_RESOLVED=$(readlink -f "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")"
+            echo "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"
+            case "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" in /nix/store/*) ;; *) echo "Configured Chromium is outside /nix/store" >&2; exit 1 ;; esac
+            case "$(readlink -f "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")" in /nix/store/*) ;; *) echo "Resolved Chromium is outside /nix/store" >&2; exit 1 ;; esac
+            test "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = "1"
+            "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version
+          '
+          nix develop --command node --input-type=module -e '
+            import preview from "./playwright.config.mjs";
+            import dev from "./playwright.dev.config.mjs";
+            const expected = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+            if (preview.use.launchOptions.executablePath !== expected || dev.use.launchOptions.executablePath !== expected) {
+              console.error("Playwright launchOptions.executablePath differs from Nix Chromium");
+              process.exit(1);
+            }
+            console.log("PLAYWRIGHT_EXECUTABLE_PATH_MATCH=" + expected);
+          '
+
+      - name: Run repository checks
+        run: nix develop --command npm run check
