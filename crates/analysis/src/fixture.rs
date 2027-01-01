@@ -443,7 +443,7 @@ fn validate_dimension(value: u32) -> Result<(), FixtureError> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_fixture_manifest(path: &std::path::Path) -> Result<FixtureManifest, FixtureError> {
-    let bytes = read_file_bounded(path, MAX_MANIFEST_BYTES as u64)?;
+    let bytes = read_file_bounded(path, MAX_MANIFEST_BYTES as u64, None)?;
     FixtureManifest::from_bytes(&bytes)
 }
 
@@ -493,27 +493,30 @@ impl FixtureSet {
     }
 
     fn read_entry(&self, file: &str) -> Result<Vec<u8>, FixtureError> {
-        use std::fs;
-
         validate_bare_filename(file)?;
         let path = self.root.join(file);
-        let bytes = read_file_bounded(&path, MAX_FIXTURE_FILE_BYTES)?;
-        let canonical = fs::canonicalize(&path).map_err(|_| FixtureError::Unavailable)?;
-        if !canonical.starts_with(&self.root) {
-            return Err(FixtureError::InvalidPath);
-        }
-        Ok(bytes)
+        read_file_bounded(&path, MAX_FIXTURE_FILE_BYTES, Some(&self.root))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_file_bounded(path: &std::path::Path, cap: u64) -> Result<Vec<u8>, FixtureError> {
+fn read_file_bounded(
+    path: &std::path::Path,
+    cap: u64,
+    containment_root: Option<&std::path::Path>,
+) -> Result<Vec<u8>, FixtureError> {
     use std::fs;
     use std::io::Read;
 
     let metadata = fs::symlink_metadata(path).map_err(|_| FixtureError::Unavailable)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(FixtureError::InvalidPath);
+    }
+    if let Some(root) = containment_root {
+        let canonical = fs::canonicalize(path).map_err(|_| FixtureError::Unavailable)?;
+        if !canonical.starts_with(root) {
+            return Err(FixtureError::InvalidPath);
+        }
     }
     if metadata.len() > cap {
         return Err(FixtureError::SizeLimit);

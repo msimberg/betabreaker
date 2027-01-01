@@ -719,6 +719,46 @@ fn native_loaders_reject_invalid_paths_and_links() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn native_loader_checks_containment_before_size_and_reads() {
+    use std::os::unix::fs::symlink;
+
+    let temp = TempRoot::new();
+    let root = temp.path().join("root");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir(&root).expect("fixture root");
+    std::fs::create_dir(&outside).expect("outside root");
+    let video = b"video";
+    let rgba = vec![7_u8; 64];
+    write_manifest(&root, &writable_manifest(video, &rgba));
+    std::fs::write(root.join("sample-0.mp4"), video).expect("video");
+    std::fs::write(root.join("sample.rgba"), &rgba).expect("rgba");
+    std::fs::write(root.join("actual.rgba"), &rgba).expect("actual rgba");
+    let set = FixtureSet::load(&root).expect("normal fixture set");
+    let entry = set.manifest().rgba_frames[0].clone();
+    assert_eq!(set.load_rgba(&entry).expect("normal rgba"), rgba);
+
+    std::fs::remove_file(root.join("sample.rgba")).expect("remove regular rgba");
+    symlink("actual.rgba", root.join("sample.rgba")).expect("inside root symlink");
+    assert_eq!(
+        set.load_rgba(&entry).expect_err("inside symlink").code(),
+        "invalid-path"
+    );
+
+    let large = std::fs::File::create(outside.join("sample.rgba")).expect("outside file");
+    large
+        .set_len(MAX_FIXTURE_FILE_BYTES + 1)
+        .expect("outside size");
+    let original = temp.path().join("original");
+    std::fs::rename(&root, &original).expect("move fixture root");
+    symlink(&outside, &root).expect("escaping root symlink");
+    assert_eq!(
+        set.load_rgba(&entry).expect_err("escaping root").code(),
+        "invalid-path"
+    );
+}
+
 #[test]
 fn native_trace_loader_round_trips_temp_files() {
     let temp = TempRoot::new();
