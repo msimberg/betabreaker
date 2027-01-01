@@ -57,23 +57,26 @@ by `npm run build`) with the pinned Nix toolchain, Cargo release profile
 
 | `build/web/` artifact file | Bytes |
 | --- | ---: |
-| `analysis_bg.wasm` | 298621 |
+| `analysis_bg.wasm` | 298916 |
 | `analysis_bg.wasm.d.ts` | 693 |
-| `analysis.d.ts` | 1814 |
-| `analysis.js` | 8528 |
+| `analysis.d.ts` | 2333 |
+| `analysis.js` | 9031 |
 | `index.html` | 650 |
-| `assets/main-BK_0e3gJ.js` | 31674 |
-| `assets/worker-CnFt7lf-.js` | 3561 |
-| Complete `build/web/` file set | 345541 |
+| `.vite/manifest.json` | 540 |
+| `assets/main-C1keVrCU.js` | 52 |
+| `assets/main-DLgrvtMj.js` | 31122 |
+| `assets/worker-C6nlEgZL.js` | 3521 |
+| Complete `build/web/` file set | 346858 |
 
 `build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
 `analysis.d.ts` and `analysis.js`, which are copied unchanged into
 `build/web/`. The complete `build/web/` output consists of those four files,
-`index.html` and the two hashed JavaScript assets listed above. The WASM
+`index.html`, `.vite/manifest.json`, and the three hashed JavaScript assets
+listed above. The WASM
 binary contains the domain model, canonical JSON protocol and serialization
 codec together with Rust standard library and `wasm-bindgen` runtime code.
 The `analysis_bg.wasm` SHA-256 is
-`f45edf8cf687f0afa71892353848194d6517e78fc66cd6c419d3caf00d044fc0`.
+`7d6f7cee58aefabcdfce06aa25fe9f1317eeea75777f55a1d4af3113eea89072`.
 
 The values above are raw uncompressed file sizes.
 
