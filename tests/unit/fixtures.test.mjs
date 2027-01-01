@@ -12,7 +12,7 @@ import {
   verifyVideoBytes,
 } from "../../app/src/fixtures.ts";
 import { parseTraceLog } from "../../app/src/trace.ts";
-import { validateRequestValue } from "../../app/src/protocol.ts";
+import { parseResponseText, validateRequestValue } from "../../app/src/protocol.ts";
 import { generateFixtures } from "../../scripts/build-fixtures.mjs";
 import {
   baseManifest,
@@ -448,6 +448,69 @@ test("planning replay matches every golden request and snapshot", async () => {
     response.result.snapshot.sessionRevision = previousRevision;
     return response;
   }), expectedFailure);
+
+  const protocolManifest = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "build", "protocol-vectors", "manifest.json"), "utf8"),
+  );
+  const rejectedEntry = protocolManifest.responses.find((entry) => {
+    try {
+      const response = JSON.parse(entry.text);
+      return response.type === "rejected" && response.operation !== null;
+    } catch {
+      return false;
+    }
+  });
+  assert.ok(rejectedEntry);
+  const realRejected = JSON.parse(rejectedEntry.text);
+  assert.equal(parseResponseText(rejectedEntry.text).type, "rejected");
+  const rejectionText = (value) => {
+    const text = JSON.stringify(value);
+    assert.equal(parseResponseText(text).type, "rejected");
+    return text;
+  };
+  const createRejection = {
+    ...realRejected,
+    requestId: 1,
+    operation: "create",
+    code: "invalid-value",
+    sessionId: null,
+    currentRevision: null,
+  };
+  assert.deepEqual(
+    await replayPlanningFixture(fixture, () => rejectionText(createRejection)),
+    { ok: false, code: "invalid-value" },
+  );
+  assert.deepEqual(
+    await replayPlanningFixture(fixture, () => rejectionText({ ...createRejection, requestId: 101 })),
+    expectedFailure,
+  );
+  assert.deepEqual(
+    await replayPlanningFixture(fixture, () => rejectionText({ ...createRejection, operation: "get-current" })),
+    expectedFailure,
+  );
+
+  const runStepRejection = async (requestId) => {
+    let calls = 0;
+    const result = await replayPlanningFixture(fixture, () => {
+      calls += 1;
+      if (calls === 1) return plan.steps[0].responseText;
+      return rejectionText({
+        ...realRejected,
+        requestId,
+        operation: fixture.operations[0].operation,
+        code: "invalid-value",
+        sessionId: "1",
+        currentRevision: "1",
+      });
+    });
+    return { result, calls };
+  };
+  const stepControl = await runStepRejection(2);
+  assert.deepEqual(stepControl.result, { ok: false, code: "invalid-value" });
+  assert.equal(stepControl.calls, 2);
+  const stepWrongId = await runStepRejection(999999);
+  assert.deepEqual(stepWrongId.result, expectedFailure);
+  assert.equal(stepWrongId.calls, 2);
 });
 
 test("invalid planning input returns before execution", async () => {

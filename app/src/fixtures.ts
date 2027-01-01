@@ -1217,13 +1217,16 @@ export async function replayPlanningFixture(
     return created;
   }
   const createdResponse = created.value;
+  if (createdResponse.type !== "accepted" && createdResponse.type !== "rejected") {
+    return replayFailure("invalid-format");
+  }
+  if (createdResponse.requestId !== 1 || createdResponse.operation !== "create") {
+    return replayFailure("invalid-format");
+  }
   if (createdResponse.type === "rejected") {
     return replayFailure(createdResponse.code);
   }
-  if (createdResponse.type !== "accepted"
-    || createdResponse.requestId !== 1
-    || createdResponse.operation !== "create"
-    || createdResponse.result.kind !== "snapshot"
+  if (createdResponse.result.kind !== "snapshot"
     || createdResponse.result.snapshot.sessionId !== createdResponse.sessionId
     || createdResponse.result.snapshot.sessionRevision !== createdResponse.sessionRevision) {
     return replayFailure("invalid-format");
@@ -1257,14 +1260,16 @@ export async function replayPlanningFixture(
       return decoded;
     }
     const response = decoded.value;
+    if (response.type !== "accepted" && response.type !== "rejected") {
+      return replayFailure("invalid-format");
+    }
+    if (response.requestId !== sentRequestId || response.operation !== sentOperation) {
+      return replayFailure("invalid-format");
+    }
     if (response.type === "rejected") {
       return replayFailure(response.code);
     }
-    if (response.type !== "accepted"
-      || response.requestId !== sentRequestId
-      || response.operation !== sentOperation
-      || response.sessionId !== sessionId
-      || !("snapshot" in response.result)) {
+    if (response.sessionId !== sessionId || !("snapshot" in response.result)) {
       return replayFailure("invalid-format");
     }
     const snapshot = response.result.snapshot;

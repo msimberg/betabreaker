@@ -49,6 +49,19 @@ const manifestText = fs.readFileSync(path.join(fixtureRoot, "manifest.json"), "u
 const manifest = JSON.parse(manifestText);
 const traceVectors = JSON.parse(fs.readFileSync(path.join(fixtureRoot, "trace-vectors.json"), "utf8"));
 const planningGolden = JSON.parse(fs.readFileSync(path.join(fixtureRoot, "planning-golden.json"), "utf8"));
+const protocolManifest = JSON.parse(
+  fs.readFileSync(path.join(repoRoot, "build", "protocol-vectors", "manifest.json"), "utf8"),
+);
+const rejectedEntry = protocolManifest.responses.find((entry) => {
+  try {
+    const response = JSON.parse(entry.text);
+    return response.type === "rejected" && response.operation !== null;
+  } catch {
+    return false;
+  }
+});
+assert.ok(rejectedEntry);
+const rejectedResponse = JSON.parse(rejectedEntry.text);
 const negativeVectors = manifestNegativeVectors();
 const positiveFloatVectors = manifestPositiveIntegerFloatVectors();
 
@@ -176,6 +189,45 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
     } finally {
       URL.revokeObjectURL(blobUrl);
     }
+    const rejectedResults = {};
+    const rejectionText = (value) => JSON.stringify(value);
+    const createRejection = {
+      ...input.rejectedResponse,
+      requestId: 1,
+      operation: "create",
+      code: "invalid-value",
+      sessionId: null,
+      currentRevision: null,
+    };
+    rejectedResults.createControl = await fixtureMod.replayPlanningFixture(
+      input.manifest.planningFixtures[0],
+      () => rejectionText(createRejection),
+    );
+    rejectedResults.createWrongId = await fixtureMod.replayPlanningFixture(
+      input.manifest.planningFixtures[0],
+      () => rejectionText({ ...createRejection, requestId: 101 }),
+    );
+    const runStepRejection = async (requestId) => {
+      let calls = 0;
+      const result = await fixtureMod.replayPlanningFixture(
+        input.manifest.planningFixtures[0],
+        () => {
+          calls += 1;
+          if (calls === 1) return input.planningGolden.plans[0].steps[0].responseText;
+          return rejectionText({
+            ...input.rejectedResponse,
+            requestId,
+            operation: input.manifest.planningFixtures[0].operations[0].operation,
+            code: "invalid-value",
+            sessionId: "1",
+            currentRevision: "1",
+          });
+        },
+      );
+      return { result, calls };
+    };
+    rejectedResults.stepControl = await runStepRejection(2);
+    rejectedResults.stepWrongId = await runStepRejection(999999);
     return {
       manifestResult,
       positiveTraces,
@@ -185,6 +237,7 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
       rawNegativeZero,
       oversizedTrace,
       plans,
+      rejectedResults,
     };
   }, {
     manifestText,
@@ -192,6 +245,7 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
     baseManifest: baseManifest(),
     traceVectors,
     planningGolden,
+    rejectedResponse,
     negativeVectors,
     positiveFloatVectors,
   });
@@ -263,6 +317,12 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
       }
     }
   }
+  assert.deepEqual(result.rejectedResults.createControl, { ok: false, code: "invalid-value" });
+  assert.deepEqual(result.rejectedResults.createWrongId, { ok: false, code: "invalid-format" });
+  assert.deepEqual(result.rejectedResults.stepControl.result, { ok: false, code: "invalid-value" });
+  assert.equal(result.rejectedResults.stepControl.calls, 2);
+  assert.deepEqual(result.rejectedResults.stepWrongId.result, { ok: false, code: "invalid-format" });
+  assert.equal(result.rejectedResults.stepWrongId.calls, 2);
   await expect(page.locator("#status")).toHaveText("Ready");
   await expect(page.locator("#session")).toHaveText("No session");
   await expect(page.locator("#create")).toBeEnabled();
