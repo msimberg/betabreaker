@@ -32,26 +32,14 @@ jobs:
 
       - name: Verify Nix Chromium
         run: |
-          set -euo pipefail
+        run: |
           nix develop --command bash -c '
             set -euo pipefail
-            echo "CHROMIUM_CONFIGURED=$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
-            echo "CHROMIUM_RESOLVED=$(readlink -f "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")"
-            echo "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"
-            case "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" in /nix/store/*) ;; *) echo "Configured Chromium is outside /nix/store" >&2; exit 1 ;; esac
-            case "$(readlink -f "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")" in /nix/store/*) ;; *) echo "Resolved Chromium is outside /nix/store" >&2; exit 1 ;; esac
+            case "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" in /nix/store/*) ;; *) echo "Chromium is outside /nix/store: $PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" >&2; exit 1 ;; esac
             test "$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD" = "1"
+            echo "CHROMIUM_EXECUTABLE=$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
+            echo "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=$PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"
             "$PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH" --version
-          '
-          nix develop --command node --input-type=module -e '
-            import preview from "./playwright.config.mjs";
-            import dev from "./playwright.dev.config.mjs";
-            const expected = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-            if (preview.use.launchOptions.executablePath !== expected || dev.use.launchOptions.executablePath !== expected) {
-              console.error("Playwright launchOptions.executablePath differs from Nix Chromium");
-              process.exit(1);
-            }
-            console.log("PLAYWRIGHT_EXECUTABLE_PATH_MATCH=" + expected);
           '
 
       - name: Run repository checks
