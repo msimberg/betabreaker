@@ -27,6 +27,28 @@ jobs:
         with:
           github_access_token: ${{ github.token }}
 
+      - name: Clean build directory
+        run: nix develop --command npm run clean
+
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/cargo-home
+            build/cargo
+          key: cargo-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      - name: Cache npm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('flake.lock', 'package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-
+
       - name: Install npm dependencies
         run: nix develop --command npm ci
 
@@ -42,4 +64,4 @@ jobs:
           '
 
       - name: Run repository checks
-        run: nix develop --command npm run check
+        run: nix develop --command npm run check:steps
