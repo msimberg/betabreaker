@@ -8,7 +8,7 @@ code emitted into `build/web/`. Development tools are not included in the
 browser application unless an entry below explicitly identifies delivered
 content.
 
-The evidence commands used are:
+To inspect package resolution and delivered artifacts, run these commands:
 
 ```sh
 npm ls --all
@@ -29,14 +29,13 @@ manifest, feature, and notice evidence. Optional npm packages for other
 operating systems and CPU architectures remain locked but are not installed or
 used by this build.
 
-## Actual workspace Cargo resolution
+## Cargo resolution
 
-Direct dependencies in `crates/analysis/Cargo.toml` are exactly
+Direct dependencies in `crates/analysis/Cargo.toml` are
 `serde = { version = "=1.0.230", features = ["derive"] }` and
 `serde_json = "=1.0.154"`. The workspace `Cargo.lock` resolves the following
-packages. No yanked serde 1.0.229 package is present. Checksums below match
-both `Cargo.lock` and the downloaded `.crate` archives and sparse-index
-records.
+packages. The checksums match the `Cargo.lock` entries and the downloaded
+`.crate` archives.
 
 | Package | Checksum | Provenance | Licence | Rust version | Resolved features |
 | --- | --- | --- | --- | --- | --- |
@@ -48,12 +47,12 @@ records.
 | `memchr` 2.8.4 | `4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36` | <https://github.com/BurntSushi/memchr> | Unlicense OR MIT | 1.61 | `alloc`, `std` |
 | `zmij` 1.0.23 | `29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b` | <https://github.com/dtolnay/zmij> | MIT | 1.71 | none |
 
-The resolved packages contain packaged `LICENSE-MIT` files (and
-`LICENSE-APACHE` for dual MIT or Apache-2.0 packages). No package `NOTICE` file
-was found. `memchr` uses its MIT option for this distribution; the other dual
-packages use the MIT option. `serde`'s `derive` feature selects
-`serde_derive`, and no optional `preserve_order`, `arbitrary_precision`,
-`float_roundtrip`, `unbounded_depth`, or serde `rc` feature is enabled.
+The resolved packages contain `LICENSE-MIT` files (and `LICENSE-APACHE` for
+MIT or Apache-2.0 packages) and no `NOTICE` files. `memchr` uses its MIT
+option, and the other dual-licence packages also use their MIT option. The
+`serde` `derive` feature selects `serde_derive`. None of `preserve_order`,
+`arbitrary_precision`, `float_roundtrip`, `unbounded_depth` or serde `rc` is
+enabled.
 
 ## Delivered code and generated content
 
@@ -77,18 +76,18 @@ following entries cover the remaining delivered code.
 | `dlmalloc` 0.2.14, commit `f2c9f2b0c356e173b34c902f74641b8b3aeffb22` | <https://github.com/alexcrichton/dlmalloc-rs/tree/f2c9f2b0c356e173b34c902f74641b8b3aeffb22> and rustc sysroot | MIT OR Apache-2.0; packaged `LICENSE-MIT` and `LICENSE-APACHE` | Statically linked allocator. The Alex Crichton MIT notice is included. |
 
 The delivered WASM has `alloc`, `core`, `std`, `wasm_bindgen`, and `dlmalloc`
-symbols. It contains the source path `/rust/deps/dlmalloc-0.2.14/src/dlmalloc.rs`
-and project protocol source paths. `strings build/wasm/analysis_bg.wasm`
-observed `serde_json`, `serde_core`, `itoa`, and `zmij` symbol fragments along
-with `analysis::protocol` functions. Its `__rust_start_panic` and `__rust_abort`
-symbols agree with the release profile's `panic = "abort"` setting.
+symbols and contains the source path `/rust/deps/dlmalloc-0.2.14/src/dlmalloc.rs`
+and project protocol source paths. Its symbol strings include `serde_json`,
+`serde_core`, `itoa` and `zmij` fragments along with `analysis::protocol`
+functions. Its `__rust_start_panic` and `__rust_abort` symbols agree with the
+release profile's `panic = "abort"` setting.
 
 The target directory also contains `hashbrown`, `libc`, and Rust support
 libraries listed in the upstream `library/Cargo.lock`. Their presence in the
-full sysroot does not establish that all their code is in this small WASM
-binary. No corresponding symbols were found in the emitted artifact, so they
-are not listed as separately delivered code. No `NOTICE` file was found in the
-delivered Rust or wasm-bindgen package sources. The dual MIT or Apache-2.0
+full sysroot does not establish that all their code is in this WASM binary.
+No corresponding symbols appear in the emitted artifact, so they are not
+listed as separately delivered code. The delivered Rust and `wasm-bindgen`
+package sources contain no `NOTICE` files. The dual MIT or Apache-2.0
 packages use the MIT option for this distribution.
 
 `THIRD_PARTY_NOTICES.md` contains the required delivered-path texts. Keep that
@@ -96,48 +95,31 @@ file with distributions of the generated application.
 
 ## Measured delivered sizes
 
-The pre-change artifact was built from main
-`5ba826bba831858e6b95191d8bbec74c22d280b4` after `npm run clean && npm run
-build`. The current post-change artifact was produced from the clean
-`npm run check` build pipeline (`npm run clean` followed by the `npm run build`
-steps) using the same pinned toolchain (rustc 1.99.1, Cargo 1.99.0,
-wasm-bindgen 0.2.130, Node 24.22.3, Vite 7.3.8, release profile with
-`panic = "abort"` and `--locked --target wasm32-unknown-unknown`). The current
-build files are newer than the measured runtime source files and match the
-successful full-check build output.
+These byte counts come from a clean release build (`npm run clean` followed
+by `npm run build`) with the pinned Nix toolchain, Cargo release profile
+(`panic = "abort"`) and `--locked --target wasm32-unknown-unknown`.
 
-| `build/web/` artifact file | Pre-change bytes | Current bytes |
-| --- | --- | --- |
-| `analysis_bg.wasm` | 27454 | 299120 |
-| `analysis_bg.wasm.d.ts` | 762 | 693 |
-| `analysis.d.ts` | 1907 | 1814 |
-| `analysis.js` | 8714 | 8528 |
-| `index.html` | 650 | 650 |
-| `assets/main-pR64zFwp.js` / `assets/main-BK_0e3gJ.js` | 6319 | 31674 |
-| `assets/worker-Cjx_w2dN.js` / `assets/worker-CnFt7lf-.js` | 1096 | 3561 |
-| Complete `build/web/` file set | 46902 | 346040 |
+| `build/web/` artifact file | Bytes |
+| --- | ---: |
+| `analysis_bg.wasm` | 299120 |
+| `analysis_bg.wasm.d.ts` | 693 |
+| `analysis.d.ts` | 1814 |
+| `analysis.js` | 8528 |
+| `index.html` | 650 |
+| `assets/main-BK_0e3gJ.js` | 31674 |
+| `assets/worker-CnFt7lf-.js` | 3561 |
+| Complete `build/web/` file set | 346040 |
 
-The generated files copied from `build/wasm/` are `analysis_bg.wasm` (299120
-bytes), `analysis_bg.wasm.d.ts` (693 bytes), `analysis.d.ts` (1814 bytes) and
-`analysis.js` (8528 bytes). The current complete `build/web/` set therefore
-contains only those four files, `index.html` and the two hashed JavaScript
-assets listed above.
+`build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
+`analysis.d.ts` and `analysis.js`, which are copied unchanged into
+`build/web/`. The complete `build/web/` output consists of those four files,
+`index.html` and the two hashed JavaScript assets listed above. The WASM
+binary contains the domain model, canonical JSON protocol and serialization
+codec together with Rust standard library and `wasm-bindgen` runtime code.
+The `analysis_bg.wasm` SHA-256 is
+`6c44efc9c9c5b29f5387913408deadaedac99ca6c12814dc79977a26c6643ebc`.
 
-The current `analysis_bg.wasm` SHA-256 is
-`6c44efc9c9c5b29f5387913408deadaedac99ca6c12814dc79977a26c6643ebc`, which
-matches the previously verified post-change WASM artifact. The generated
-bindings and worker asset are also unchanged in size from that measurement.
-The earlier documented complete `build/web/` total of 344153 bytes was taken
-before the TypeScript correlation fallback and Unicode validation changes. The
-current total is 1887 bytes larger than that earlier post-change measurement,
-and the whole difference is in the hashed main client bundle
-(`assets/main-BK_0e3gJ.js`), not in the Rust/WASM artifact.
-
-The increase reflects the domain model, canonical JSON protocol, validation,
-generated schema strings, serialization codec and current client validation in
-the WASM and bundled client. These are raw file-size measurements for
-equivalent clean builds, not memory, latency, throughput, or workload-fit
-claims.
+The values above are raw uncompressed file sizes.
 
 ## Ordinary Cargo build dependencies
 
