@@ -108,6 +108,7 @@ monotonic non-negative timestamps with optional session and output revision
 references. Pure byte parsers work on native and WASM targets. Native filesystem
 loaders reject symbolic links and invalid paths. Trace records are measurement
 data and are never replayed into session state.
+
 ## Build boundaries
 
 The Cargo workspace contains the native analysis crate and the WASM adapter.
@@ -139,6 +140,7 @@ Manual `npm run inspect:real-wall` reads caller-supplied ignored local video and
 metadata paths. It checks bounded MP4 container slices and a streaming SHA-256
 digest, then writes one ignored JSON metadata file atomically. It creates no
 derived media and makes no decoding or suitability claim.
+
 ## Current limitations
 
 Only local desktop Chromium is tested. The application session has declaration

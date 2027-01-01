@@ -32,6 +32,10 @@ The `protocol_vectors` binary in `crates/analysis/src/bin/protocol_vectors.rs`
 is a native build and test tool that writes canonical JSON golden files. It is
 not linked into WASM and produces no files in `build/web/`.
 
+The `fixture_vectors` binary is likewise a native build and test tool that
+muxes synthetic MP4 test fixtures into `build/fixtures/` and is not linked
+into WASM.
+
 ### Provenance of sysroot and binding code
 
 Crates such as `serde` and `serde_json` come from crates.io archives. The Rust
@@ -53,14 +57,14 @@ by `npm run build`) with the pinned Nix toolchain, Cargo release profile
 
 | `build/web/` artifact file | Bytes |
 | --- | ---: |
-| `analysis_bg.wasm` | 299120 |
+| `analysis_bg.wasm` | 298621 |
 | `analysis_bg.wasm.d.ts` | 693 |
 | `analysis.d.ts` | 1814 |
 | `analysis.js` | 8528 |
 | `index.html` | 650 |
 | `assets/main-BK_0e3gJ.js` | 31674 |
 | `assets/worker-CnFt7lf-.js` | 3561 |
-| Complete `build/web/` file set | 346040 |
+| Complete `build/web/` file set | 345541 |
 
 `build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
 `analysis.d.ts` and `analysis.js`, which are copied unchanged into
@@ -69,7 +73,7 @@ by `npm run build`) with the pinned Nix toolchain, Cargo release profile
 binary contains the domain model, canonical JSON protocol and serialization
 codec together with Rust standard library and `wasm-bindgen` runtime code.
 The `analysis_bg.wasm` SHA-256 is
-`6c44efc9c9c5b29f5387913408deadaedac99ca6c12814dc79977a26c6643ebc`.
+`f45edf8cf687f0afa71892353848194d6517e78fc66cd6c419d3caf00d044fc0`.
 
 The values above are raw uncompressed file sizes.
 

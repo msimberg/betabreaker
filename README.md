@@ -91,6 +91,7 @@ the development server. Both use headless Chromium and run serially.
 `npm run test:unit` and `npm run test:browser` regenerate deterministic synthetic
 fixtures in `build/fixtures/` before they run tests. Use
 `nix develop --command npm run build:fixtures` to regenerate them directly.
+
 To use an installed Chromium outside the Nix shell, provide an absolute path:
 
 ```sh
@@ -129,5 +130,6 @@ duration is the container `mvhd` duration. Edit-list composition is not applied.
 
 Multiple routes and the absence of people are unverified user reports. Testing
 permission or the absence of people never establishes distribution permission.
+
 `docs/dependencies.md` explains delivered and build-only dependencies and their
 licence and notice obligations.
