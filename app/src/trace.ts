@@ -1,3 +1,13 @@
+/**
+ * Defines passive caller-measured trace records and JSON validation.
+ * Trace text is limited to 1,048,576 UTF-8 bytes and each log to 65,536 events.
+ * Timestamps are canonical signed decimal strings in integer microseconds and
+ * must be non-negative and non-decreasing. Counters and revisions use canonical
+ * decimal strings. Unsigned forms reject leading zeros, plus signs, fractions,
+ * exponents, and whitespace; positive forms also reject zero. Signed forms
+ * reject `-0`. Trace records never replay events into session state.
+ */
+
 import {
   DECLARATION_KINDS,
   parseNonNegativeU64,
@@ -7,10 +17,14 @@ import {
 } from "./protocol.ts";
 import type { DeclarationKind, RevisionId } from "./protocol.ts";
 
+/** Trace log format version, currently 1. */
 export const TRACE_FORMAT = 1;
+/** Maximum trace text size of 1,048,576 UTF-8 bytes, inclusive. */
 export const MAX_TRACE_BYTES = 1_048_576;
+/** Maximum event count of 65,536 per trace log, inclusive. */
 export const MAX_TRACE_EVENTS = 65_536;
 
+/** Trace-related failure codes returned in result unions. */
 export type TraceErrorCode =
   | "invalid-json"
   | "invalid-format"
@@ -33,6 +47,7 @@ export type TraceEventKind =
   | "declaration-changed"
   | "frame-removed";
 
+/** Parsed caller-measured counters contain canonical non-negative decimal strings. */
 export type TraceCounters = {
   admittedFrames?: string;
   droppedFrames?: string;
@@ -40,6 +55,10 @@ export type TraceCounters = {
   supersededOutputs?: string;
 };
 
+/**
+ * Caller-measured event with an integer-microsecond timestamp. Parsed timestamps
+ * are non-negative and non-decreasing. Revision session IDs must match the log.
+ */
 export type TraceEvent = {
   kind: TraceEventKind;
   timestampMicroseconds: string;
@@ -49,8 +68,10 @@ export type TraceEvent = {
   counters?: TraceCounters;
 };
 
+/** Defines a passive measurement log for one session. */
 export type TraceLog = { format: 1; sessionId: string; events: TraceEvent[] };
 
+/** A successful value or a failure with a machine-readable code. */
 export type TraceResult<T> =
   | { ok: true; value: T }
   | { ok: false; code: TraceErrorCode };
@@ -262,6 +283,12 @@ function validateLog(value: unknown): TraceLog {
   return { format: 1, sessionId, events };
 }
 
+/**
+ * Parses and validates trace JSON up to `MAX_TRACE_BYTES`. The byte cap is
+ * checked before JSON parsing. Oversized text returns `size-limit`, malformed
+ * JSON returns `invalid-json`, and invalid content returns its validation code.
+ * Optional fields are omitted when absent.
+ */
 export function parseTraceLog(text: string): TraceResult<TraceLog> {
   if (utf8ByteLength(text) > MAX_TRACE_BYTES) {
     return { ok: false, code: "size-limit" };

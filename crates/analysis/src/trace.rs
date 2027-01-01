@@ -1,3 +1,11 @@
+//! Defines passive caller-measured trace records and their JSON loaders.
+//! Trace JSON is limited to 1,048,576 bytes and each log to 65,536 events.
+//! Timestamps are canonical signed `i64` decimal strings in integer microseconds
+//! and must be non-negative and non-decreasing. Counters and revisions use
+//! canonical decimal strings. Unsigned forms reject leading zeros, plus signs,
+//! fractions, exponents, and whitespace; positive forms also reject zero.
+//! Signed forms reject `-0`. Trace records never replay events into session state.
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -6,8 +14,11 @@ use serde_json::{Map, Value};
 use crate::protocol::RevisionIdDto;
 use crate::{parse_canonical_positive_u64, parse_canonical_signed_i64, parse_canonical_unsigned};
 
+/// Trace log format version, currently 1.
 pub const TRACE_FORMAT: u32 = 1;
+/// Maximum trace JSON size of 1,048,576 bytes, inclusive.
 pub const MAX_TRACE_BYTES: usize = 1_048_576;
+/// Maximum event count of 65,536 per trace log, inclusive.
 pub const MAX_TRACE_EVENTS: usize = 65_536;
 
 const ROOT_KEYS: [&str; 3] = ["format", "sessionId", "events"];
@@ -42,6 +53,7 @@ const DECLARATION_KINDS: [&str; 6] = [
     "route-boundaries",
 ];
 
+/// Reports trace validation, I/O, timestamp, revision, and size failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TraceError {
     InvalidJson,
@@ -60,6 +72,7 @@ pub enum TraceError {
 }
 
 impl TraceError {
+    /// Returns the stable kebab-case error code.
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidJson => "invalid-json",
@@ -97,6 +110,8 @@ pub enum TraceEventKind {
     FrameRemoved,
 }
 
+/// Stores optional caller-measured counters as decimal strings. Log validation
+/// requires canonical non-negative `u64` forms. `SessionOwner` never mutates them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceCounters {
@@ -126,6 +141,9 @@ pub struct TraceCounters {
     pub superseded_outputs: Option<String>,
 }
 
+/// Records one caller-measured event with an integer-microsecond timestamp.
+/// Log validation requires non-negative, non-decreasing timestamps and matching
+/// session IDs for revision references.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceEvent {
@@ -150,6 +168,7 @@ pub struct TraceEvent {
     pub counters: Option<TraceCounters>,
 }
 
+/// Defines a passive measurement log for one session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TraceLog {
@@ -160,6 +179,8 @@ pub struct TraceLog {
 }
 
 impl TraceLog {
+    /// Creates an empty format-1 log for a nonzero session ID.
+    /// Zero returns `invalid-decimal`.
     pub fn new(session_id: u64) -> Result<Self, TraceError> {
         if session_id == 0 {
             return Err(TraceError::InvalidDecimal);
@@ -171,8 +192,10 @@ impl TraceLog {
         })
     }
 
-    /// Adds a caller-measured event. SessionOwner never mutates these counters,
-    /// and trace logs are never replayed into session state.
+    /// Appends a caller-measured event after validating decimals, timestamp order,
+    /// revision session, and event count. `SessionOwner` never mutates counters,
+    /// and traces are never replayed into session state. Failures return
+    /// `TraceError` without appending; 65,536 existing events return `size-limit`.
     pub fn push_event(&mut self, event: TraceEvent) -> Result<(), TraceError> {
         if self.events.len() >= MAX_TRACE_EVENTS {
             return Err(TraceError::SizeLimit);
@@ -198,10 +221,15 @@ impl TraceLog {
         &self.events
     }
 
+    /// Serializes compact JSON and omits optional fields that are `None`.
+    /// Returns `invalid-format` if serialization fails.
     pub fn to_json(&self) -> Result<String, TraceError> {
         serde_json::to_string(self).map_err(|_| TraceError::InvalidFormat)
     }
 
+    /// Parses and validates trace JSON up to `MAX_TRACE_BYTES`.
+    /// Oversized input returns `size-limit`, malformed JSON returns `invalid-json`,
+    /// and invalid content returns the applicable validation code.
     pub fn from_json(text: &str) -> Result<Self, TraceError> {
         if text.len() > MAX_TRACE_BYTES {
             return Err(TraceError::SizeLimit);
@@ -212,6 +240,8 @@ impl TraceLog {
         serde_json::from_value(value).map_err(|_| TraceError::InvalidField)
     }
 
+    /// Decodes UTF-8 trace bytes with the same cap and validation as `from_json`.
+    /// Invalid UTF-8 returns `invalid-json`; oversized input returns `size-limit`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TraceError> {
         if bytes.len() > MAX_TRACE_BYTES {
             return Err(TraceError::SizeLimit);
@@ -427,6 +457,10 @@ fn normalize_json_integers(value: &mut Value) {
     }
 }
 
+/// Loads a trace log from a native regular file with a 1,048,576-byte cap.
+/// I/O failures return `unavailable`, symlinks and other file types return
+/// `invalid-path`, and oversized input returns `size-limit`. Metadata checks
+/// do not provide atomic O_NOFOLLOW semantics.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_trace_log(path: &std::path::Path) -> Result<TraceLog, TraceError> {
     use std::fs;

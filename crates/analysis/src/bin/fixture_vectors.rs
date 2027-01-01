@@ -1,3 +1,8 @@
+//! Builds deterministic synthetic fixtures from Chromium encoded chunks.
+//! Accepts at most 16 MiB of JSON on stdin and writes only below `build/fixtures`.
+//! Verifies generated content before writing, writes `manifest.json` last, and
+//! reloads the completed set. This native binary is not linked into WASM.
+
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};

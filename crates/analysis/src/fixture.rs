@@ -1,3 +1,12 @@
+//! Defines synthetic fixture manifests, byte verification, and planning replay.
+//! Manifest text is limited to 1,048,576 bytes. Width and height fields are
+//! limited to 4096 pixels, and native media reads are limited to 67,108,864
+//! bytes per file. Byte sizes, timestamps, source sequences, and revisions use
+//! canonical decimal strings. Unsigned forms reject leading zeros, plus signs,
+//! fractions, exponents, and whitespace; positive forms also reject zero.
+//! Signed forms reject `-0`. Fixtures are explicit test input, not automatic
+//! session input or decoded display results.
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -19,9 +28,13 @@ use crate::{
     parse_canonical_signed_i64,
 };
 
+/// Fixture manifest format version, currently 1.
 pub const FIXTURE_FORMAT: u32 = 1;
+/// Maximum manifest text size of 1,048,576 bytes, inclusive.
 pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
+/// Maximum width or height of 4096 pixels, inclusive.
 pub const MAX_FIXTURE_DIMENSION: u32 = 4096;
+/// Maximum native media file size of 67,108,864 bytes, inclusive.
 pub const MAX_FIXTURE_FILE_BYTES: u64 = 67_108_864;
 
 const ROOT_KEYS: [&str; 4] = ["format", "videos", "rgbaFrames", "planningFixtures"];
@@ -68,6 +81,7 @@ const IDENTITY_MATRIX: [i32; 9] = [65536, 0, 0, 0, 65536, 0, 0, 0, 1_073_741_824
 const ROTATION_90_MATRIX: [i32; 9] = [0, 65536, 0, -65536, 0, 0, 0, 0, 1_073_741_824];
 const ROTATION_270_MATRIX: [i32; 9] = [0, -65536, 0, 65536, 0, 0, 0, 0, 1_073_741_824];
 
+/// Reports fixture validation, I/O, integrity, domain, and protocol failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FixtureError {
     InvalidJson,
@@ -87,6 +101,7 @@ pub enum FixtureError {
 }
 
 impl FixtureError {
+    /// Returns the stable kebab-case error code.
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidJson => "invalid-json",
@@ -125,6 +140,7 @@ impl From<DomainError> for FixtureError {
     }
 }
 
+/// Defines versioned video, literal RGBA, and planning fixture input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixtureManifest {
@@ -137,6 +153,9 @@ pub struct FixtureManifest {
 }
 
 impl FixtureManifest {
+    /// Parses and validates manifest text up to `MAX_MANIFEST_BYTES`.
+    /// Returns `FixtureError` with `size-limit`, `invalid-json`, or the applicable
+    /// validation code. Accepted integer fields contain canonical integers.
     pub fn from_json(text: &str) -> Result<Self, FixtureError> {
         if text.len() > MAX_MANIFEST_BYTES {
             return Err(FixtureError::SizeLimit);
@@ -147,6 +166,8 @@ impl FixtureManifest {
         serde_json::from_value(value).map_err(|_| FixtureError::InvalidField)
     }
 
+    /// Decodes UTF-8 manifest bytes with the same cap and validation as `from_json`.
+    /// Invalid UTF-8 returns `invalid-json`; oversized input returns `size-limit`.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FixtureError> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(FixtureError::SizeLimit);
@@ -155,6 +176,7 @@ impl FixtureManifest {
         Self::from_json(text)
     }
 
+    /// Serializes compact manifest JSON. Returns `invalid-format` if serialization fails.
     pub fn to_json(&self) -> Result<String, FixtureError> {
         serde_json::to_string(self).map_err(|_| FixtureError::InvalidFormat)
     }
@@ -248,6 +270,8 @@ pub struct RgbaFixture {
     pub sha256: String,
 }
 
+/// Defines explicit synthetic operations applied in array order.
+/// Source indexes refer to earlier `declare-source` operations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanningFixture {
@@ -387,12 +411,16 @@ pub struct PlanningOutcome {
 }
 
 impl PlanningOutcome {
-    /// The first snapshot follows creation. Each later snapshot follows one operation.
+    /// Borrows snapshots owned by this outcome. The first follows creation, and
+    /// each later snapshot follows one accepted operation.
     pub fn snapshots(&self) -> &[Snapshot] {
         &self.snapshots
     }
 }
 
+/// Validates RGBA dimensions, stride, canonical byte size, length, and SHA-256.
+/// Returns an owned copy of `bytes`. Failures use `invalid-field`, `size-limit`,
+/// `invalid-decimal`, or `integrity-mismatch` codes.
 pub fn load_rgba_bytes(entry: &RgbaFixture, bytes: &[u8]) -> Result<Vec<u8>, FixtureError> {
     validate_dimension(entry.width)?;
     validate_dimension(entry.height)?;
@@ -415,6 +443,8 @@ pub fn load_rgba_bytes(entry: &RgbaFixture, bytes: &[u8]) -> Result<Vec<u8>, Fix
     Ok(bytes.to_vec())
 }
 
+/// Checks canonical byte size, input length, and SHA-256 without decoding video.
+/// Failures use `invalid-decimal` or `integrity-mismatch` codes.
 pub fn verify_video_bytes(entry: &VideoFixture, bytes: &[u8]) -> Result<(), FixtureError> {
     let byte_size = parse_canonical_positive_u64(&entry.byte_size)
         .map_err(|()| FixtureError::InvalidDecimal)?;
@@ -441,12 +471,18 @@ fn validate_dimension(value: u32) -> Result<(), FixtureError> {
     Ok(())
 }
 
+/// Loads a manifest from a native regular file with a 1,048,576-byte cap.
+/// I/O failures return `unavailable`, symlinks and other file types return
+/// `invalid-path`, and oversized input returns `size-limit`. JSON failures use
+/// their validation codes. Metadata checks do not provide atomic O_NOFOLLOW
+/// semantics.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_fixture_manifest(path: &std::path::Path) -> Result<FixtureManifest, FixtureError> {
     let bytes = read_file_bounded(path, MAX_MANIFEST_BYTES as u64, None)?;
     FixtureManifest::from_bytes(&bytes)
 }
 
+/// Owns a validated manifest and canonical directory for native fixture reads.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct FixtureSet {
@@ -456,6 +492,10 @@ pub struct FixtureSet {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl FixtureSet {
+    /// Loads `manifest.json` and eagerly verifies every referenced media file.
+    /// The directory must be a non-symlink native directory. Failures use
+    /// `unavailable`, `invalid-path`, `size-limit`, and the applicable manifest
+    /// or media loader codes.
     pub fn load(dir: &std::path::Path) -> Result<Self, FixtureError> {
         use std::fs;
 
@@ -479,14 +519,20 @@ impl FixtureSet {
         &self.manifest
     }
 
-    /// Metadata checks happen before reading. They do not provide atomic O_NOFOLLOW semantics.
+    /// Reads and verifies one video below this set's root. Returns an owned byte vector.
+    /// Failures use `invalid-path`, `unavailable`, `size-limit`, `invalid-decimal`,
+    /// or `integrity-mismatch`. Metadata checks do not provide atomic O_NOFOLLOW
+    /// semantics.
     pub fn load_video(&self, entry: &VideoFixture) -> Result<Vec<u8>, FixtureError> {
         let bytes = self.read_entry(&entry.file)?;
         verify_video_bytes(entry, &bytes)?;
         Ok(bytes)
     }
 
-    /// Metadata checks happen before reading. They do not provide atomic O_NOFOLLOW semantics.
+    /// Reads and verifies one RGBA file below this set's root. Returns an owned byte vector.
+    /// Failures use `invalid-path`, `unavailable`, `size-limit`, `invalid-field`,
+    /// `invalid-decimal`, or `integrity-mismatch`. Metadata checks do not provide
+    /// atomic O_NOFOLLOW semantics.
     pub fn load_rgba(&self, entry: &RgbaFixture) -> Result<Vec<u8>, FixtureError> {
         let bytes = self.read_entry(&entry.file)?;
         load_rgba_bytes(entry, &bytes)
@@ -1248,8 +1294,10 @@ enum PreparedInput {
 }
 
 impl PlanningFixture {
-    /// Applies explicit synthetic input to a fresh owner. Earlier accepted steps remain
+    /// Creates a session on a fresh owner and applies synthetic operations in order.
+    /// An active owner returns `domain-rejected`. Earlier accepted steps remain
     /// applied when a later step fails; the failing domain mutation is atomic.
+    /// The outcome contains snapshots for creation and each accepted operation.
     pub fn apply_to_session(
         &self,
         owner: &mut SessionOwner,
@@ -1317,6 +1365,11 @@ impl PlanningFixture {
         Ok(PlanningOutcome { snapshots })
     }
 
+    /// Applies operations through a fresh protocol handler, starting with create.
+    /// On success, returns request and response text for create and each operation.
+    /// Rejected responses return `FixtureError::Rejected` with the protocol code;
+    /// malformed transport returns `invalid-format`. Earlier accepted handler
+    /// changes are not rolled back after a later failure.
     pub fn apply_to_protocol(
         &self,
         handler: &mut ProtocolHandler,
@@ -1795,6 +1848,7 @@ fn dispatch(
     }
 }
 
+/// Returns the SHA-256 digest of `bytes` as 64 lowercase hexadecimal characters.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(bytes);

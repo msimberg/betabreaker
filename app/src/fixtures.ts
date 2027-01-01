@@ -1,3 +1,13 @@
+/**
+ * Defines synthetic fixture manifests, byte checks, and planning replay.
+ * Manifest text is limited to 1,048,576 UTF-8 bytes. Width and height fields
+ * are limited to 4096 pixels. Byte sizes, timestamps, source sequences, and
+ * revisions use canonical decimal strings. Unsigned forms reject leading zeros,
+ * plus signs, fractions, exponents, and whitespace; positive forms also reject
+ * zero. Signed forms reject `-0`. Fixtures are explicit test input, not
+ * automatic session input or decoded display results.
+ */
+
 import {
   encodeOperationRequest,
   isOpaqueIdentifier,
@@ -21,10 +31,14 @@ import type {
   WorkerResponse,
 } from "./protocol.ts";
 
+/** Fixture manifest format version, currently 1. */
 export const FIXTURE_FORMAT = 1;
+/** Maximum manifest text size of 1,048,576 UTF-8 bytes, inclusive. */
 export const MAX_MANIFEST_BYTES = 1_048_576;
+/** Maximum width or height of 4096 pixels, inclusive. */
 export const MAX_FIXTURE_DIMENSION = 4096;
 
+/** Fixture-related failure codes returned in result unions. */
 export type FixtureErrorCode =
   | "invalid-json"
   | "invalid-format"
@@ -40,6 +54,7 @@ export type FixtureErrorCode =
   | "integrity-mismatch"
   | "domain-rejected";
 
+/** A successful value or a failure with a machine-readable code. */
 export type FixtureResult<T> =
   | { ok: true; value: T }
   | { ok: false; code: FixtureErrorCode };
@@ -141,6 +156,10 @@ export type PlanningStep =
       goal: GoalInput;
     };
 
+/**
+ * Explicit synthetic operations applied in array order. Source indexes refer
+ * to earlier `declare-source` operations.
+ */
 export type PlanningFixture = { name: string; operations: PlanningStep[] };
 export type FixtureManifest = {
   format: 1;
@@ -149,6 +168,10 @@ export type FixtureManifest = {
   planningFixtures: PlanningFixture[];
 };
 
+/**
+ * Success contains the session ID and snapshots for create plus each accepted
+ * operation. Failure contains a fixture, request validation, or protocol code.
+ */
 export type PlanningReplayResult =
   | { ok: true; sessionId: string; snapshots: Snapshot[] }
   | { ok: false; code: FixtureErrorCode | ErrorCode };
@@ -896,6 +919,11 @@ function validationError(error: unknown): { ok: false; code: FixtureErrorCode } 
   };
 }
 
+/**
+ * Parses and validates manifest JSON up to `MAX_MANIFEST_BYTES`.
+ * Oversized text returns `size-limit`, malformed JSON returns `invalid-json`,
+ * and invalid content returns the applicable validation code.
+ */
 export function parseFixtureManifest(text: string): FixtureResult<FixtureManifest> {
   if (utf8ByteLength(text) > MAX_MANIFEST_BYTES) {
     return { ok: false, code: "size-limit" };
@@ -913,7 +941,12 @@ export function parseFixtureManifest(text: string): FixtureResult<FixtureManifes
   }
 }
 
-/** SHA-256 is checked by Rust loaders and Node crypto tests, not synchronously here. */
+/**
+ * Checks RGBA dimensions, stride, canonical byte size, and input length.
+ * Returns the input array on success. Failures use `invalid-field`, `size-limit`,
+ * `invalid-decimal`, or `integrity-mismatch`. SHA-256 is checked by Rust loaders
+ * and Node crypto tests, not synchronously here.
+ */
 export function loadRgbaBytes(entry: RgbaFixture, bytes: Uint8Array): FixtureResult<Uint8Array> {
   try {
     const width = dimension(entry.width);
@@ -935,7 +968,12 @@ export function loadRgbaBytes(entry: RgbaFixture, bytes: Uint8Array): FixtureRes
   }
 }
 
-/** SHA-256 is checked by Rust loaders and Node crypto tests, not synchronously here. */
+/**
+ * Checks canonical byte size and input length without decoding video.
+ * Returns the input array on success. Failures use `invalid-decimal` or
+ * `integrity-mismatch`. SHA-256 is checked by Rust loaders and Node crypto
+ * tests, not synchronously here.
+ */
 export function verifyVideoBytes(entry: VideoFixture, bytes: Uint8Array): FixtureResult<Uint8Array> {
   try {
     const byteSize = positiveDecimal(entry.byteSize);
@@ -1122,6 +1160,14 @@ function latestSourceId(snapshot: Snapshot): string {
   return latest.text;
 }
 
+/**
+ * Applies a planning fixture through caller-supplied request execution.
+ * The callback receives request text starting with create. Success contains
+ * the session ID and snapshots for create plus each accepted operation.
+ * Invalid input, request validation, rejected responses, and malformed responses
+ * return a failure code. Earlier accepted remote changes are not rolled back.
+ * Exceptions thrown by `execute` propagate to the caller.
+ */
 export async function replayPlanningFixture(
   fixture: PlanningFixture,
   execute: (requestText: string) => Promise<string> | string,
