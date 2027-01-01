@@ -1,9 +1,41 @@
+/**
+ * Defines the TypeScript projection of the canonical JSON wire protocol.
+ * Request text is limited to 1,048,576 UTF-8 bytes.
+ * Request IDs are safe JSON integers from 1 through 9,007,199,254,740,991.
+ * Request ID tokens have no fraction or exponent.
+ * Domain IDs and revisions use canonical decimal strings, separate from request IDs.
+ * Unsigned decimal strings reject leading zeros, plus signs, fractions,
+ * exponents, and whitespace. Positive form also rejects zero.
+ * Signed form permits `0` but rejects `-0` and non-canonical forms.
+ * Opaque IDs start with an ASCII letter and use only ASCII alphanumeric,
+ * `.`, `_`, `:`, or `-` after it. Their length is 1 to 128 bytes.
+ * Deferred revisions also reject the reserved value `latest`.
+ */
+
+/** Maximum request text size of 1,048,576 UTF-8 bytes, inclusive. */
 export const MAX_REQUEST_BYTES = 1_048_576;
+/** Maximum request ID of 9,007,199,254,740,991 (2^53 - 1), inclusive. */
 export const MAX_REQUEST_ID = 9_007_199_254_740_991;
+/**
+ * Maximum unsigned 64-bit decimal value of 18,446,744,073,709,551,615,
+ * inclusive.
+ */
 export const MAX_U64 = 18_446_744_073_709_551_615n;
+/**
+ * Minimum signed 64-bit decimal value of -9,223,372,036,854,775,808,
+ * inclusive.
+ */
 export const MIN_I64 = -9_223_372_036_854_775_808n;
+/**
+ * Maximum signed 64-bit decimal value of 9,223,372,036,854,775,807,
+ * inclusive.
+ */
 export const MAX_I64 = 9_223_372_036_854_775_807n;
+/**
+ * Maximum unsigned 32-bit JSON number of 4,294,967,295, inclusive.
+ */
 export const MAX_U32 = 4_294_967_295;
+/** Absolute tolerance of 1e-6 for unit-vector norms and orientation axis dot products. */
 export const VECTOR_TOLERANCE = 1e-6;
 
 export type Operation =
@@ -149,11 +181,19 @@ export const DECLARATION_KINDS: readonly DeclarationKind[] = [
 
 export type SourceKind = "recorded-video" | "synthetic";
 
+/**
+ * Identifies a frame by `sourceId` and source-assigned `sourceSequence`.
+ * Both fields are canonical positive `u64` decimal strings.
+ */
 export type FrameId = {
   sourceId: string;
   sourceSequence: string;
 };
 
+/**
+ * A half-open, top-left pixel region with positive `width` and `height`.
+ * The sums `x + width` and `y + height` must not exceed `MAX_U32`.
+ */
 export type Region = {
   x: number;
   y: number;
@@ -161,6 +201,11 @@ export type Region = {
   height: number;
 };
 
+/**
+ * Identifies an output by `sessionId`, declaration `kind`, and positive `number`.
+ * `sessionId` and `number` are canonical positive `u64` decimal strings.
+ * `number` is the per-kind output revision, not the global session revision.
+ */
 export type RevisionId = {
   sessionId: string;
   kind: DeclarationKind;
@@ -200,6 +245,11 @@ export type Gravity =
     origin: "user-declared";
   };
 
+/**
+ * A nominal-scale declaration.
+ * A declared `sceneUnitsPerNominalUnit` ratio must be finite and positive.
+ * The API assigns no metre or pixel unit to this ratio.
+ */
 export type NominalScale =
   | { status: "undeclared" }
   | {
@@ -286,12 +336,25 @@ export type Declaration =
   | ({ kind: "body-profile" } & BodyProfile)
   | ({ kind: "route-boundaries" } & RouteBoundaries);
 
+/**
+ * A declaration output with revision ancestry metadata.
+ * `revision` identifies the session, declaration kind, and per-kind number.
+ * `parent` is `null` at initial revision 1 of a kind in a session. Otherwise,
+ * it is the preceding same-kind `RevisionId`.
+ * `declaration` contains the value for `revision.kind`.
+ * Accepted client outputs are frozen and remain available to callers.
+ */
 export type Output = {
   revision: RevisionId;
   parent: RevisionId | null;
   declaration: Declaration;
 };
 
+/**
+ * A view of six current outputs at one global `sessionRevision`.
+ * `sessionId` and `sessionRevision` are canonical positive decimal strings.
+ * Each output has its own per-kind output revision.
+ */
 export type Snapshot = {
   sessionId: string;
   sessionRevision: string;
@@ -422,6 +485,7 @@ export type OperationCommand =
     input: RouteBoundaries;
   };
 
+/** A command rejection with a wire `code` and `fatal` classification. */
 export class RequestRejection {
   readonly code: ErrorCode;
   readonly fatal: boolean;
@@ -432,10 +496,12 @@ export class RequestRejection {
   }
 }
 
+/** A validation result. Failed results include an error `code` and `fatal` flag. */
 export type RequestValidation =
   | { ok: true; request: OperationRequest }
   | { ok: false; fatal: boolean; code: ErrorCode };
 
+/** Reports invalid worker response text or an invalid response schema. */
 export class ProtocolResponseError extends Error {
   constructor(message: string) {
     super(message);
@@ -445,6 +511,7 @@ export class ProtocolResponseError extends Error {
 
 const textEncoder = new TextEncoder();
 
+/** Returns `false` if `value` contains an unpaired UTF-16 surrogate. */
 export function isWellFormedUnicode(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -478,20 +545,33 @@ function containsUnpairedSurrogate(value: unknown): boolean {
   return false;
 }
 
+/**
+ * Throws `TypeError` only when `value` contains an unpaired UTF-16 surrogate.
+ * Otherwise, it returns without checking UTF-8 byte size or command schema.
+ */
 export function assertRequestEncoding(value: unknown): void {
   if (containsUnpairedSurrogate(value)) {
     throw new TypeError("invalid-request: request contains an unpaired UTF-16 surrogate");
   }
 }
 
+/** Returns the UTF-8 byte length of `value`. */
 export function utf8ByteLength(value: string): number {
   return textEncoder.encode(value).length;
 }
 
+/**
+ * Returns whether `value` is `0` or a canonical nonzero unsigned decimal string.
+ * This check does not enforce the `u64` range.
+ */
 export function isCanonicalUnsigned(value: string): boolean {
   return value === "0" || /^[1-9][0-9]*$/.test(value);
 }
 
+/**
+ * Returns a `bigint` from 1 through `MAX_U64`, or `null` for invalid input.
+ * Input must use the canonical positive decimal form defined at module level.
+ */
 export function parsePositiveU64(value: unknown): bigint | null {
   if (typeof value !== "string" || !isCanonicalUnsigned(value) || value === "0") {
     return null;
@@ -500,6 +580,10 @@ export function parsePositiveU64(value: unknown): bigint | null {
   return parsed > 0n && parsed <= MAX_U64 ? parsed : null;
 }
 
+/**
+ * Returns a `bigint` from 0 through `MAX_U64`, or `null` for invalid input.
+ * Input must use the canonical unsigned decimal form defined at module level.
+ */
 export function parseNonNegativeU64(value: unknown): bigint | null {
   if (typeof value !== "string" || !isCanonicalUnsigned(value)) {
     return null;
@@ -508,6 +592,11 @@ export function parseNonNegativeU64(value: unknown): bigint | null {
   return parsed <= MAX_U64 ? parsed : null;
 }
 
+/**
+ * Returns a `bigint` from `MIN_I64` through `MAX_I64`, or `null` for invalid input.
+ * The parser rejects leading zeros, plus signs, `-0`, fractions, exponents,
+ * whitespace, and non-string values.
+ */
 export function parseSignedI64(value: unknown): bigint | null {
   if (typeof value !== "string") {
     return null;
@@ -519,10 +608,15 @@ export function parseSignedI64(value: unknown): bigint | null {
   return parsed >= MIN_I64 && parsed <= MAX_I64 ? parsed : null;
 }
 
+/**
+ * Returns whether `value` uses the opaque-ID syntax defined at module level.
+ * This check does not apply the deferred-revision exclusion for `latest`.
+ */
 export function isOpaqueIdentifier(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z][A-Za-z0-9._:-]{0,127}$/.test(value);
 }
 
+/** Returns whether `value` is a safe integer from 1 through `MAX_REQUEST_ID`. */
 export function isSafeRequestId(value: unknown): value is number {
   return typeof value === "number"
     && Number.isSafeInteger(value)
@@ -1369,6 +1463,14 @@ function isCanonicalJsonIntegerToken(token: string): boolean {
   return /^[1-9][0-9]*$/.test(token);
 }
 
+/**
+ * Validates request JSON text and returns a `RequestValidation` result.
+ * Unicode, JSON, request-ID token, and byte-limit faults return `ok: false`,
+ * `code: "invalid-request"`, and `fatal: true`.
+ * Other validation failures return `ok: false` with their specific `ErrorCode`
+ * and `fatal` flag. These include `invalid-request`, `invalid-value`, and
+ * `invalid-session-id`.
+ */
 export function validateRequestText(text: string): RequestValidation {
   if (!isWellFormedUnicode(text) || utf8ByteLength(text) > MAX_REQUEST_BYTES) {
     return { ok: false, fatal: true, code: "invalid-request" };
@@ -1388,6 +1490,12 @@ export function validateRequestText(text: string): RequestValidation {
   return validateRequestValue(value);
 }
 
+/**
+ * Validates a parsed request value without measuring UTF-8 request text size.
+ * Failed results have `ok: false` and preserve the applicable `ErrorCode` and
+ * `fatal` flag. Envelope faults use `invalid-request`; command field faults can
+ * use `invalid-value` or `invalid-session-id`.
+ */
 export function validateRequestValue(value: unknown): RequestValidation {
   if (!isRecord(value)) {
     return { ok: false, fatal: true, code: "invalid-request" };
@@ -1998,6 +2106,10 @@ function deepEqual(left: unknown, right: unknown): boolean {
   return false;
 }
 
+/**
+ * Validates a parsed worker response and returns it.
+ * Throws `ProtocolResponseError` for an invalid response value.
+ */
 export function decodeResponse(value: unknown): WorkerResponse {
   if (containsUnpairedSurrogate(value)) {
     responseFail("response contains an unpaired UTF-16 surrogate");
@@ -2087,6 +2199,11 @@ export function decodeResponse(value: unknown): WorkerResponse {
   return value as AcceptedResponse;
 }
 
+/**
+ * Parses and validates worker response JSON text.
+ * Throws `ProtocolResponseError` for non-string input, malformed JSON,
+ * non-finite numbers, non-canonical request ID tokens, or invalid response values.
+ */
 export function parseResponseText(text: unknown): WorkerResponse {
   if (typeof text !== "string") {
     responseFail("worker response is not JSON text");
@@ -2109,6 +2226,11 @@ export function parseResponseText(text: unknown): WorkerResponse {
   return decodeResponse(value);
 }
 
+/**
+ * Returns JSON text for an operation request envelope.
+ * Throws `TypeError` if the envelope contains an unpaired UTF-16 surrogate.
+ * This function does not check `MAX_REQUEST_BYTES` or validate the command schema.
+ */
 export function encodeOperationRequest(requestId: number, command: OperationCommand): string {
   const request: OperationRequest = { type: "operation", requestId, command };
   assertRequestEncoding(request);

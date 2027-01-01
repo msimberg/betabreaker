@@ -1,3 +1,14 @@
+/**
+ * Loads the generated web-target WASM module and constructs one `AnalysisOwner`.
+ * Posts `ready` JSON text after initialization or an `initialization-error`
+ * response after startup failure.
+ * Accepts JSON text requests only. Non-string input throws `TypeError`.
+ * Delegates request strings to `AnalysisOwner.handle`.
+ * Unexpected adapter exceptions for envelopes with `type: "operation"` and a safe
+ * request ID become nonfatal correlated `worker-error` rejections.
+ * Adapter `invalid-request` faults and unidentifiable envelope faults escape to
+ * the worker fatal error path.
+ */
 import type * as AnalysisWasm from "../../build/wasm/analysis.js";
 import {
   OPERATIONS,

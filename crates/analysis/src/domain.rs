@@ -1,3 +1,17 @@
+//! Owns mutable session state, validation, revision advancement, and bounded registries.
+//! Each session has one global session revision and one output revision per kind.
+//! An accepted ordinary mutation advances the global revision and affected kind once.
+//! Unchanged kinds retain their outputs and revisions.
+//! Disposal releases the session at the unchanged global revision.
+//! Replacement allocates a fresh monotonic session ID and resets all revisions to 1.
+//! Registries hold at most 8 sources, 128 frames, 512 observations, and 128 markers.
+//! Source names contain 1 to 256 UTF-8 bytes.
+//! Allocated source and observation IDs are monotonic and are not reused.
+//! Frame source sequences are positive and source-assigned. Admission preserves gaps.
+//! Removal markers use FIFO eviction. Retained markers produce `ReleasedFrame`;
+//! evicted markers produce `UnknownFrame`. Source removal clears its markers.
+//! Dependent records must be removed before their parent (`ReferenceInUse`).
+//! A declared nominal-scale ratio must be finite and positive.
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -20,6 +34,7 @@ struct SourceEntry {
     highest_frame_sequence: u64,
 }
 
+/// Mutable state for one active session and its bounded evidence registries.
 pub(crate) struct SessionState {
     pub(crate) id: SessionId,
     pub(crate) revision: u64,
@@ -73,6 +88,8 @@ impl SessionState {
         Snapshot::new(self.id, self.revision, self.outputs.clone())
     }
 
+    /// Stores one changed output and the new global revision.
+    /// Other kinds retain their outputs and revisions.
     fn commit_output(
         &mut self,
         kind: DeclarationKind,
@@ -85,6 +102,8 @@ impl SessionState {
         self.snapshot()
     }
 
+    /// Returns the next global and same-kind revisions with the current kind as parent.
+    /// Returns `IdExhausted` at either revision ceiling.
     fn next_output_revision(
         &self,
         kind: DeclarationKind,
@@ -152,6 +171,8 @@ impl SessionState {
         }
     }
 
+    /// Returns `ReleasedFrame` while a removal marker is retained.
+    /// Returns `UnknownFrame` after marker eviction.
     fn resolve_frame(&self, frame_id: FrameId) -> Result<Arc<Frame>, DomainError> {
         self.require_live_source(frame_id.source_id())?;
         if let Some(frame) = self.frames.get(&frame_id) {
@@ -201,6 +222,8 @@ fn validate_query(
     Ok(session)
 }
 
+/// Creates a session with a fresh monotonic ID at revision 1.
+/// Returns `ActiveSession` if a session already exists.
 pub(crate) fn create(owner: &mut SessionOwner) -> Result<Snapshot, DomainError> {
     if owner.session.is_some() {
         return Err(DomainError::ActiveSession);
@@ -217,6 +240,8 @@ pub(crate) fn create(owner: &mut SessionOwner) -> Result<Snapshot, DomainError> 
     Ok(snapshot)
 }
 
+/// Allocates a fresh session ID before releasing the old session.
+/// The new session starts at global and output revision 1.
 pub(crate) fn replace(
     owner: &mut SessionOwner,
     session_id: SessionId,
@@ -240,6 +265,7 @@ pub(crate) fn replace(
     Ok(ReplaceOutcome::new(replaced_session_id, snapshot))
 }
 
+/// Releases the active session at its unchanged global revision.
 pub(crate) fn dispose(
     owner: &mut SessionOwner,
     session_id: SessionId,
@@ -260,6 +286,8 @@ pub(crate) fn get_current(
     Ok(validate_query(owner, session_id)?.snapshot())
 }
 
+/// Returns `RevisionReleased` below the current kind number.
+/// Returns `UnknownRevision` above the current kind number.
 pub(crate) fn get_output(
     owner: &SessionOwner,
     session_id: SessionId,
@@ -325,6 +353,8 @@ pub(crate) fn declare_source(
     Ok(ChangedOutcome::new(DeclarationKind::Evidence, snapshot))
 }
 
+/// Returns `ReferenceInUse` while dependent frames remain.
+/// Clears the removed source's frame-removal markers.
 pub(crate) fn remove_source(
     owner: &mut SessionOwner,
     session_id: SessionId,
@@ -357,6 +387,8 @@ pub(crate) fn remove_source(
     Ok(ChangedOutcome::new(DeclarationKind::Evidence, snapshot))
 }
 
+/// Requires a positive source sequence above the source high-water mark.
+/// Admission preserves gaps and never renumbers source sequences.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_frame(
     owner: &mut SessionOwner,
@@ -411,6 +443,8 @@ pub(crate) fn declare_frame(
     Ok(ChangedOutcome::new(DeclarationKind::Evidence, snapshot))
 }
 
+/// Returns `ReferenceInUse` while dependent observations remain.
+/// Retains a frame-removal marker with FIFO eviction.
 pub(crate) fn remove_frame(
     owner: &mut SessionOwner,
     session_id: SessionId,
@@ -541,6 +575,7 @@ pub(crate) fn validate_gravity(gravity: &Gravity) -> Result<(), DomainError> {
     }
 }
 
+/// Returns `InvalidValue` unless a declared ratio is finite and positive.
 pub(crate) fn validate_nominal_scale(scale: &NominalScale) -> Result<(), DomainError> {
     match scale {
         NominalScale::Undeclared => Ok(()),

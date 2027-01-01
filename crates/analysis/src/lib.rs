@@ -1,3 +1,13 @@
+//! Defines one mutable analysis session and its immutable declaration outputs.
+//! The crate provides six declaration kinds, typed IDs, revisioned snapshots,
+//! and the canonical JSON protocol.
+//! Session, source, observation, frame-sequence, and revision numbers use
+//! canonical positive `u64` decimal strings on the wire. Signed `i64` values
+//! use canonical decimal strings. These forms reject leading zeros, plus signs,
+//! fractions, exponents, and whitespace. Signed form also rejects `-0`.
+//! Opaque IDs start with an ASCII letter. Later characters are ASCII
+//! alphanumeric, `.`, `_`, `:`, or `-`. Their length is 1 to 128 bytes.
+//! `DeferredRevision` also rejects the reserved value `latest`.
 use std::fmt;
 use std::str::FromStr;
 use std::sync::{Arc, Weak};
@@ -7,6 +17,7 @@ pub mod protocol;
 
 pub use protocol::{ErrorCode, ProtocolError, ProtocolHandler, RequestId};
 
+/// Reports an invalid canonical positive `u64` decimal string.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParseIdError;
 
@@ -65,6 +76,8 @@ fn valid_opaque_identifier(value: &str) -> bool {
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
+/// Identifies one analysis session.
+/// `FromStr` accepts only canonical positive `u64` decimal strings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SessionId(u64);
 
@@ -95,6 +108,8 @@ impl FromStr for SessionId {
     }
 }
 
+/// Identifies one source within a session.
+/// `FromStr` accepts only canonical positive `u64` decimal strings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SourceId(u64);
 
@@ -125,6 +140,8 @@ impl FromStr for SourceId {
     }
 }
 
+/// Identifies one observation within a session.
+/// `FromStr` accepts only canonical positive `u64` decimal strings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObservationId(u64);
 
@@ -155,6 +172,8 @@ impl FromStr for ObservationId {
     }
 }
 
+/// Identifies a frame by source ID and positive source-assigned sequence.
+/// Admission preserves gaps in source sequences.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct FrameId {
     source_id: SourceId,
@@ -162,6 +181,7 @@ pub struct FrameId {
 }
 
 impl FrameId {
+    /// Creates a frame ID or returns `InvalidValue` for a zero source sequence.
     pub fn new(source_id: SourceId, source_sequence: u64) -> Result<Self, DomainError> {
         if source_sequence == 0 {
             return Err(DomainError::InvalidValue);
@@ -191,10 +211,12 @@ impl FrameId {
 
 macro_rules! opaque_identifier {
     ($name:ident) => {
+        /// An opaque identifier with the syntax in the crate module documentation.
         #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
         pub struct $name(String);
 
         impl $name {
+            /// Parses an opaque ID or returns `DomainError::InvalidValue`.
             pub fn parse(value: &str) -> Result<Self, DomainError> {
                 if valid_opaque_identifier(value) {
                     Ok(Self(value.to_owned()))
@@ -220,10 +242,14 @@ opaque_identifier!(SceneId);
 opaque_identifier!(RouteId);
 opaque_identifier!(HoldId);
 
+/// An exact opaque revision for a deferred binding.
+/// The reserved value `latest` is not valid.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct DeferredRevision(String);
 
 impl DeferredRevision {
+    /// Parses an opaque ID other than `latest`.
+    /// Returns `DomainError::InvalidValue` for an invalid value.
     pub fn parse(value: &str) -> Result<Self, DomainError> {
         if valid_opaque_identifier(value) && value != "latest" {
             Ok(Self(value.to_owned()))
@@ -318,6 +344,9 @@ impl Frame {
     }
 }
 
+/// A half-open, top-left pixel rectangle.
+/// Width and height are positive. The sums `x + width` and `y + height` must
+/// not overflow `u32`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Region {
     x: u32,
@@ -327,6 +356,7 @@ pub struct Region {
 }
 
 impl Region {
+    /// Creates a region or returns `InvalidValue` for an empty or overflowing region.
     pub fn new(x: u32, y: u32, width: u32, height: u32) -> Result<Self, DomainError> {
         if width == 0 || height == 0 {
             return Err(DomainError::InvalidValue);
@@ -465,6 +495,9 @@ pub enum Gravity {
     },
 }
 
+/// A nominal-scale declaration.
+/// A declared `scene_units_per_nominal_unit` ratio must be finite and positive.
+/// The API assigns no physical unit to this ratio.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NominalScale {
     Undeclared,
@@ -629,6 +662,8 @@ impl Declaration {
     }
 }
 
+/// Identifies one declaration output by session ID, kind, and positive number.
+/// The number is the per-kind output revision, not the global session revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct RevisionId {
     session_id: SessionId,
@@ -637,6 +672,7 @@ pub struct RevisionId {
 }
 
 impl RevisionId {
+    /// Creates a revision ID or returns `InvalidValue` for a zero number.
     pub fn new(
         session_id: SessionId,
         kind: DeclarationKind,
@@ -681,6 +717,13 @@ struct OutputData {
     declaration: Declaration,
 }
 
+/// An immutable declaration output with shared ownership.
+/// `revision` contains the session ID, declaration kind, and per-kind number.
+/// `parent` is `None` at initial revision 1 of a kind in a session. Otherwise,
+/// it is the preceding same-kind `RevisionId`. It is ancestry metadata for
+/// caller-held values.
+/// A strong handle keeps the value inspectable after supersession, disposal,
+/// or replacement. `weak` returns a handle that does not keep it alive.
 #[derive(Clone)]
 pub struct Output {
     inner: Arc<OutputData>,
@@ -702,18 +745,22 @@ impl Output {
         }
     }
 
+    /// Returns the session, kind, and per-kind number for this output.
     pub fn revision(&self) -> RevisionId {
         self.inner.revision
     }
 
+    /// Returns the preceding same-kind revision, or `None` at revision 1.
     pub fn parent(&self) -> Option<RevisionId> {
         self.inner.parent
     }
 
+    /// Returns the immutable declaration value.
     pub fn declaration(&self) -> &Declaration {
         &self.inner.declaration
     }
 
+    /// Returns a weak handle without extending the output lifetime.
     pub fn weak(&self) -> WeakOutput {
         WeakOutput(Arc::downgrade(&self.inner))
     }
@@ -731,14 +778,20 @@ impl PartialEq for Output {
     }
 }
 
+/// A non-owning handle to an `Output`.
+/// The handle does not keep the output alive after the last strong owner is dropped.
 pub struct WeakOutput(Weak<OutputData>);
 
 impl WeakOutput {
+    /// Returns the output if a strong owner still exists, otherwise `None`.
     pub fn upgrade(&self) -> Option<Output> {
         self.0.upgrade().map(|inner| Output { inner })
     }
 }
 
+/// A caller-held view of six current outputs at one global session revision.
+/// Each output also has its own per-kind output revision.
+/// The snapshot remains inspectable after later mutations, disposal, or replacement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     session_id: SessionId,
@@ -755,18 +808,22 @@ impl Snapshot {
         }
     }
 
+    /// Returns the session ID shared by all six outputs.
     pub fn session_id(&self) -> SessionId {
         self.session_id
     }
 
+    /// Returns the global session revision for this snapshot.
     pub fn session_revision(&self) -> u64 {
         self.session_revision
     }
 
+    /// Returns the six outputs in `DeclarationKind::ALL` order.
     pub fn outputs(&self) -> &[Output; 6] {
         &self.outputs
     }
 
+    /// Returns the current output for `kind`.
     pub fn output(&self, kind: DeclarationKind) -> &Output {
         &self.outputs[kind.index()]
     }
@@ -867,6 +924,19 @@ impl OutputOutcome {
     }
 }
 
+/// Reports a session, lookup, capacity, dependency, or value failure.
+/// `ActiveSession` and `NoActiveSession` describe session state.
+/// `SessionMismatch` and `StaleRevision` report failed caller preconditions.
+/// `UnknownSource` and `UnknownObservation` report IDs above the allocation
+/// high-water mark. `ReleasedSource` and `ReleasedObservation` report allocated
+/// IDs that are no longer current.
+/// For a live source, `UnknownFrame` reports no retained removal marker.
+/// `ReleasedFrame` reports a retained marker.
+/// `UnknownRevision` and `RevisionReleased` distinguish future and superseded
+/// output revisions. Capacity variants report registry limits.
+/// `ReferenceInUse` reports a parent with dependent records.
+/// `IdExhausted` reports an exhausted ID or revision counter.
+/// `InvalidValue` and `InvalidSessionId` report invalid caller values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DomainError {
     ActiveSession,
@@ -878,11 +948,15 @@ pub enum DomainError {
     ReferenceInUse,
     UnknownSource,
     ReleasedSource,
+    /// The frame was never admitted or its removal marker was evicted.
     UnknownFrame,
+    /// An explicit removal marker for the frame is still retained.
     ReleasedFrame,
     UnknownObservation,
     ReleasedObservation,
+    /// The requested per-kind number is above the current number.
     UnknownRevision,
+    /// The requested per-kind number is below the current number.
     RevisionReleased,
     SourceCapacity,
     FrameCapacity,
@@ -892,12 +966,41 @@ pub enum DomainError {
     InvalidSessionId,
 }
 
+/// Owns at most one mutable analysis session.
+///
+/// Create requires no active session. Queries require a matching active session ID.
+/// Mutations also require the current expected session revision. Precondition
+/// failures are `ActiveSession`, `NoActiveSession`, `SessionMismatch`, or
+/// `StaleRevision`.
+///
+/// Each accepted ordinary mutation increments the global session revision once
+/// and only the affected output revision. Unchanged kinds retain their outputs
+/// and revisions. Disposal keeps the global revision unchanged. Replacement
+/// allocates a fresh, monotonically increasing session ID and starts all
+/// revisions at 1.
+///
+/// A session holds at most 8 current sources, 128 current frames, and 512
+/// current observations. Source names contain 1 to 256 UTF-8 bytes. Source and
+/// observation IDs are not reused within a session. Frame source sequences are
+/// positive, source-assigned values, and admission preserves gaps.
+///
+/// At most 128 frame-removal markers use FIFO eviction. A retained marker
+/// gives `ReleasedFrame`; an evicted marker gives `UnknownFrame`. Source removal
+/// clears that source's markers. Dependent records must be removed before their
+/// parent or the operation returns `ReferenceInUse`.
+///
+/// Lookup errors use `UnknownSource` and `ReleasedSource`, `UnknownFrame` and
+/// `ReleasedFrame`, or `UnknownObservation` and `ReleasedObservation`.
+/// Output lookups return `RevisionReleased` below the current kind number
+/// and `UnknownRevision` above it. Rejected operations leave session state
+/// and revisions unchanged.
 pub struct SessionOwner {
     pub(crate) session: Option<domain::SessionState>,
     pub(crate) last_session_number: u64,
 }
 
 impl SessionOwner {
+    /// Creates an owner with no active session.
     pub fn new() -> Self {
         Self {
             session: None,
@@ -905,10 +1008,12 @@ impl SessionOwner {
         }
     }
 
+    /// Creates a session at revision 1 or returns `ActiveSession`.
     pub fn create(&mut self) -> Result<Snapshot, DomainError> {
         domain::create(self)
     }
 
+    /// Replaces the active session after session ID and revision checks.
     pub fn replace(
         &mut self,
         session_id: SessionId,
@@ -917,6 +1022,7 @@ impl SessionOwner {
         domain::replace(self, session_id, expected_revision)
     }
 
+    /// Disposes the active session without advancing the global revision.
     pub fn dispose(
         &mut self,
         session_id: SessionId,
@@ -925,10 +1031,12 @@ impl SessionOwner {
         domain::dispose(self, session_id, expected_revision)
     }
 
+    /// Returns the current snapshot or a session lookup error.
     pub fn get_current(&self, session_id: SessionId) -> Result<Snapshot, DomainError> {
         domain::get_current(self, session_id)
     }
 
+    /// Returns the current output or a session or revision lookup error.
     pub fn get_output(
         &self,
         session_id: SessionId,
@@ -937,6 +1045,7 @@ impl SessionOwner {
         domain::get_output(self, session_id, revision)
     }
 
+    /// Adds a current source within the name and capacity limits.
     pub fn declare_source(
         &mut self,
         session_id: SessionId,
@@ -947,6 +1056,7 @@ impl SessionOwner {
         domain::declare_source(self, session_id, expected_revision, kind, name)
     }
 
+    /// Removes a source after all dependent frames are removed.
     pub fn remove_source(
         &mut self,
         session_id: SessionId,
@@ -956,6 +1066,7 @@ impl SessionOwner {
         domain::remove_source(self, session_id, expected_revision, source_id)
     }
 
+    /// Admits a frame above the source sequence high-water mark.
     #[allow(clippy::too_many_arguments)]
     pub fn declare_frame(
         &mut self,
@@ -979,6 +1090,7 @@ impl SessionOwner {
         )
     }
 
+    /// Removes a frame after all dependent observations are removed.
     pub fn remove_frame(
         &mut self,
         session_id: SessionId,
@@ -988,6 +1100,7 @@ impl SessionOwner {
         domain::remove_frame(self, session_id, expected_revision, frame_id)
     }
 
+    /// Adds an observation within the frame bounds and capacity limit.
     pub fn declare_observation(
         &mut self,
         session_id: SessionId,
@@ -998,6 +1111,7 @@ impl SessionOwner {
         domain::declare_observation(self, session_id, expected_revision, frame_id, region)
     }
 
+    /// Removes a current observation or returns a lookup error.
     pub fn remove_observation(
         &mut self,
         session_id: SessionId,
@@ -1007,6 +1121,9 @@ impl SessionOwner {
         domain::remove_observation(self, session_id, expected_revision, observation_id)
     }
 
+    /// Requires finite declared vectors with `abs(norm - 1) <= 1e-6` and an
+    /// absolute axis dot product `<= 1e-6`. Returns `InvalidValue` otherwise and
+    /// stores accepted vectors unchanged.
     pub fn set_orientation(
         &mut self,
         session_id: SessionId,
@@ -1016,6 +1133,8 @@ impl SessionOwner {
         domain::set_orientation(self, session_id, expected_revision, orientation)
     }
 
+    /// Requires a finite declared down vector with `abs(norm - 1) <= 1e-6`.
+    /// Returns `InvalidValue` otherwise and stores an accepted vector unchanged.
     pub fn set_gravity(
         &mut self,
         session_id: SessionId,
@@ -1025,6 +1144,7 @@ impl SessionOwner {
         domain::set_gravity(self, session_id, expected_revision, gravity)
     }
 
+    /// Returns `InvalidValue` unless a declared ratio is finite and positive.
     pub fn set_nominal_scale(
         &mut self,
         session_id: SessionId,
@@ -1034,6 +1154,7 @@ impl SessionOwner {
         domain::set_nominal_scale(self, session_id, expected_revision, scale)
     }
 
+    /// Returns `InvalidValue` unless all declared dimensions are finite and positive.
     pub fn set_body_profile(
         &mut self,
         session_id: SessionId,
@@ -1043,6 +1164,7 @@ impl SessionOwner {
         domain::set_body_profile(self, session_id, expected_revision, profile)
     }
 
+    /// Returns `InvalidValue` for inconsistent route, start, goal, or contact values.
     pub fn set_route_boundaries(
         &mut self,
         session_id: SessionId,

@@ -1,3 +1,10 @@
+/**
+ * Provides the worker-owning client for one analysis session.
+ * The client allocates monotonic request IDs, tracks pending operations, and
+ * caches one authoritative session snapshot.
+ * Accepted results are recursively frozen. Operation rejections and terminal
+ * failures have different promise and worker effects.
+ */
 import {
   MAX_REQUEST_ID,
   MAX_U64,
@@ -25,6 +32,7 @@ import {
   type WorkerResponse,
 } from "./protocol.ts";
 
+/** Reports an operation requested before the client is Ready. */
 export class NotReadyError extends Error {
   constructor() {
     super("The analysis worker is not ready");
@@ -32,6 +40,7 @@ export class NotReadyError extends Error {
   }
 }
 
+/** Reports intentional close and rejects startup, pending, and new operations. */
 export class ClientClosedError extends Error {
   constructor() {
     super("The analysis client is closed");
@@ -39,6 +48,7 @@ export class ClientClosedError extends Error {
   }
 }
 
+/** Reports a pre-Ready failure and rejects startup and pending operations. */
 export class InitializationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -46,6 +56,10 @@ export class InitializationError extends Error {
   }
 }
 
+/**
+ * Reports a worker protocol fault.
+ * Pre-Ready faults reach callers as `InitializationError`.
+ */
 export class WorkerProtocolError extends Error {
   constructor(message: string) {
     super(message);
@@ -53,6 +67,10 @@ export class WorkerProtocolError extends Error {
   }
 }
 
+/**
+ * Reports one operation rejection with its wire `code`.
+ * This includes `worker-error` without a worker failure.
+ */
 export class OperationRejectedError extends Error {
   readonly code: ErrorCode;
 
@@ -63,9 +81,15 @@ export class OperationRejectedError extends Error {
   }
 }
 
+/**
+ * Allocates monotonically increasing safe-integer request IDs.
+ * The constructor accepts a last-issued ID from 0 through `MAX_REQUEST_ID`.
+ * The default first `next` result is 1.
+ */
 export class RequestIdAllocator {
   private last: number;
 
+  /** Throws `RangeError` if the start is outside 0 through `MAX_REQUEST_ID`. */
   constructor(lastRequestId = 0) {
     if (
       !Number.isSafeInteger(lastRequestId)
@@ -77,10 +101,15 @@ export class RequestIdAllocator {
     this.last = lastRequestId;
   }
 
+  /** Returns the last issued request ID. */
   get lastIssued(): number {
     return this.last;
   }
 
+  /**
+   * Increments and returns the last issued ID.
+   * Throws `OperationRejectedError("id-exhausted")` at `MAX_REQUEST_ID`.
+   */
   next(): number {
     if (this.last >= MAX_REQUEST_ID) {
       throw new OperationRejectedError("id-exhausted");
@@ -138,6 +167,50 @@ type PendingExpectation = {
   expectedNextKind?: bigint | null;
 };
 
+/**
+ * Owns one worker and its cached session snapshot.
+ *
+ * `start` returns the same startup promise on repeated calls and resolves at Ready.
+ * Operation methods require Ready. They reject with `NotReadyError` while starting
+ * and `ClientClosedError` after close. `readiness` reports `starting`, `ready`,
+ * or `closed`.
+ *
+ * Accepted ordinary mutations advance the global session revision and the affected
+ * output revision. Matching cached sessions provide local expected-revision checks.
+ * Ordinary mutations also check global and affected-kind revision ceilings locally.
+ * Accepted snapshots replace the cache atomically under the session and revision
+ * checks. Results are recursively frozen. Old caller-held results remain inspectable
+ * and unchanged after later operations, disposal, or replacement. Old lookups can
+ * reject with `revision-released`, `unknown-revision`, `session-mismatch`, or
+ * `no-session`.
+ *
+ * A single operation rejection, including `worker-error`, rejects only that promise.
+ * Before Ready, `InitializationError` rejects startup and all pending operations,
+ * terminates the worker, removes listeners, clears the cache, and invokes
+ * `onInitializationError`. After Ready, a fatal error rejects all pending operations
+ * with that error, terminates the worker, removes listeners, clears the cache, and
+ * invokes `onFatalError`. The fatal error can be `WorkerProtocolError` or a worker
+ * error.
+ *
+ * `close` rejects startup and pending operations with `ClientClosedError`, terminates
+ * the worker, removes listeners, and invokes no error callback.
+ *
+ * Operations before Ready reject with `NotReadyError` before validation or
+ * encoding, post no message, and consume no request ID. After Ready, local
+ * revision and ceiling checks plus request-ID exhaustion reject only that
+ * operation with `OperationRejectedError`, post no message, and consume no request ID.
+ *
+ * The pre-allocation `assertRequestEncoding(command)` check throws `TypeError`
+ * only for unpaired UTF-16 surrogates. After Ready, its failure follows the fatal
+ * path before request-ID allocation or posting. Request text over 1,048,576 UTF-8
+ * bytes passes the local encoding check. The worker and Rust handler reject it as
+ * an unidentifiable `invalid-request` fault, which follows the worker fatal path
+ * and the client failure path.
+ *
+ * A response ID at or below `lastIssued` with no pending entry is ignored.
+ * A response ID above `lastIssued` is a protocol failure. It follows the
+ * initialization-error path before Ready and the fatal-runtime path after Ready.
+ */
 export class AnalysisClient {
   private readonly worker: Worker;
   private readonly callbacks: ClientCallbacks;
@@ -151,6 +224,7 @@ export class AnalysisClient {
   private closed = false;
   private cachedSession: CachedSession | null = null;
 
+  /** Creates a client for `worker`. The first `start` installs listeners. */
   constructor(
     worker: Worker,
     callbacks: ClientCallbacks = {},
@@ -165,6 +239,10 @@ export class AnalysisClient {
     });
   }
 
+  /**
+   * Returns the shared startup promise and resolves when the worker is Ready.
+   * Repeated calls do not install listeners again.
+   */
   start(): Promise<void> {
     if (this.started || this.closed) {
       return this.startupPromise;
@@ -177,6 +255,7 @@ export class AnalysisClient {
     return this.startupPromise;
   }
 
+  /** Returns `starting`, `ready`, or `closed`. */
   get readiness(): "starting" | "ready" | "closed" {
     if (this.closed) {
       return "closed";
@@ -184,10 +263,12 @@ export class AnalysisClient {
     return this.ready ? "ready" : "starting";
   }
 
+  /** Returns the frozen cached snapshot, or `null` if no session is cached. */
   get currentSession(): Snapshot | null {
     return this.cachedSession?.snapshot ?? null;
   }
 
+  /** Returns a new session at initial global and output revisions. */
   createSession(): Promise<SnapshotResult> {
     const unavailable = this.unavailableError();
     if (unavailable !== null) {
@@ -200,6 +281,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Returns a replacement session with a fresh ID and initial revisions. */
   replaceSession(sessionId: string, expectedRevision: string): Promise<ReplacedResult> {
     const unavailable = this.unavailableError();
     if (unavailable !== null) {
@@ -216,6 +298,11 @@ export class AnalysisClient {
     );
   }
 
+  /**
+   * Disposes the session.
+   * Clears a matching cache only when the returned revision is not older than
+   * the cached revision.
+   */
   disposeSession(sessionId: string, expectedRevision: string): Promise<DisposedResult> {
     const unavailable = this.unavailableError();
     if (unavailable !== null) {
@@ -232,6 +319,10 @@ export class AnalysisClient {
     );
   }
 
+  /**
+   * Returns the current snapshot.
+   * A matching cached session changes only for a newer revision.
+   */
   getCurrent(sessionId: string): Promise<SnapshotResult> {
     const unavailable = this.unavailableError();
     if (unavailable !== null) {
@@ -244,6 +335,11 @@ export class AnalysisClient {
     );
   }
 
+  /**
+   * Returns the requested current output.
+   * Older kind revisions reject with `revision-released`; future ones reject
+   * with `unknown-revision`.
+   */
   getOutput(sessionId: string, revision: RevisionId): Promise<OutputResult> {
     const unavailable = this.unavailableError();
     if (unavailable !== null) {
@@ -262,6 +358,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Adds a source and advances the evidence output. */
   declareSource(
     sessionId: string,
     expectedRevision: string,
@@ -278,6 +375,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Removes a source and advances the evidence output. */
   removeSource(
     sessionId: string,
     expectedRevision: string,
@@ -294,6 +392,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Adds a frame and advances the evidence output. */
   declareFrame(
     sessionId: string,
     expectedRevision: string,
@@ -310,6 +409,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Removes a frame and advances the evidence output. */
   removeFrame(
     sessionId: string,
     expectedRevision: string,
@@ -326,6 +426,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Adds an observation and advances the evidence output. */
   declareObservation(
     sessionId: string,
     expectedRevision: string,
@@ -347,6 +448,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Removes an observation and advances the evidence output. */
   removeObservation(
     sessionId: string,
     expectedRevision: string,
@@ -368,6 +470,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Sets the orientation and advances the orientation output. */
   setOrientation(
     sessionId: string,
     expectedRevision: string,
@@ -384,6 +487,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Sets gravity and advances the gravity output. */
   setGravity(
     sessionId: string,
     expectedRevision: string,
@@ -400,6 +504,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Sets the nominal scale and advances the nominal-scale output. */
   setNominalScale(
     sessionId: string,
     expectedRevision: string,
@@ -421,6 +526,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Sets the body profile and advances the body-profile output. */
   setBodyProfile(
     sessionId: string,
     expectedRevision: string,
@@ -442,6 +548,7 @@ export class AnalysisClient {
     );
   }
 
+  /** Sets route boundaries and advances the route-boundaries output. */
   setRouteBoundaries(
     sessionId: string,
     expectedRevision: string,
@@ -463,6 +570,10 @@ export class AnalysisClient {
     );
   }
 
+  /**
+   * Rejects startup and pending operations with `ClientClosedError`.
+   * Terminates the worker without invoking error callbacks.
+   */
   close(): void {
     if (this.closed) {
       return;

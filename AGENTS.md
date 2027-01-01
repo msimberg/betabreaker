@@ -13,6 +13,13 @@
 - Keep the change within the requested scope.
 - Use `nix develop` for the repository's Nix environment.
 
+## Review
+
+Reviewers of code or API diffs must apply the docstring checklist in
+`docs/conventions.md` under `## Code comments`. This covers module docstrings,
+caller-focused public-interface contracts, concision, and fidelity to the
+implementation.
+
 ## Architecture decisions
 
 Use `.agents/skills/adr-skill/SKILL.md` for significant choices with meaningful
