@@ -4,9 +4,12 @@
 
 - Read `docs/architecture.md` and the relevant records in `docs/decisions/`
   before changing architectural boundaries.
-- Follow `docs/coding-guidelines.md` for coding.
-- For module, API or pipeline design, use
-  `.agents/skills/a-philosophy-of-software-design/SKILL.md`.
+- Read and apply `docs/conventions.md` for writing, code comments and
+  docstrings, tests, evidence, dependency notices and commit messages.
+- Read and apply `.agents/skills/a-philosophy-of-software-design/SKILL.md`
+  when designing or reviewing modules, APIs, abstractions or dependencies,
+  when reducing complexity, or when information hiding and cognitive load
+  matter.
 - Keep the change within the requested scope.
 
 ## Architecture decisions
