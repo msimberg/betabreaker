@@ -25,9 +25,11 @@ let notReadyErrorVisible = false;
 
 /**
  * Singleton client for page scripts and browser tests.
- * The module starts it by side effect. A `pagehide` event closes it when
- * `event.persisted` is false. Back-forward cache then preserves worker and
- * session state.
+ * The module starts it by side effect. For `persisted === true` (back-forward
+ * cache), the `pagehide` handler leaves the client, worker, and cached session
+ * unchanged. For `persisted === false`, `close` rejects startup and pending
+ * operations with `ClientClosedError`, clears the cache, terminates the worker,
+ * and removes listeners without error callbacks. It sends no dispose request.
  */
 export const analysisClient = new AnalysisClient(new Worker(new URL("./worker.ts", import.meta.url), {
   type: "module",
