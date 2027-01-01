@@ -42,6 +42,18 @@ documenting the implementation. Prefer documenting the promised contract. Avoid
 promising a contract if it's not necessary, i.e. err on the side of
 underspecifying the contract.
 
+For changes that add or change modules or public interfaces, reviewers also check:
+
+- Modules have a concise module docstring (`//!` for Rust and a leading
+  `/** ... */` block for TypeScript).
+- Public interfaces where a contract helps the caller have `///` or JSDoc
+  docstrings. These state units, limits, ownership and lifetime, revisions,
+  and failure and error contracts with reasons, not implementation steps.
+  Trivial self-describing accessors and plain DTO fields do not need restatements.
+  Do not promise contracts beyond what the implementation guarantees.
+- Reviewers check docstring contracts against the implementation, wire types,
+  and constants. A comment alone does not satisfy this check.
+
 ## Tests
 
 Tests are also code that needs to be maintained. Prefer adding a few tests that
