@@ -1,3 +1,11 @@
+//! Defines the canonical JSON wire protocol and its request correlation rules.
+//! Request text is limited to 1,048,576 UTF-8 bytes.
+//! Request IDs are JSON integer tokens without a fraction or exponent.
+//! Valid IDs are 1 through 9,007,199,254,740,991 (2^53 - 1).
+//! Domain IDs and revisions use canonical decimal strings, separate from request IDs.
+//! Positive `u64` form rejects zero, leading zeros, plus signs, fractions,
+//! exponents, and whitespace. Signed `i64` form permits zero but rejects `-0`
+//! and the other non-canonical forms.
 use std::fmt;
 use std::str::FromStr;
 
@@ -13,13 +21,20 @@ use crate::{
     StartLimbs, parse_canonical_positive_u64, parse_canonical_signed_i64,
 };
 
+/// Maximum request text size of 1,048,576 UTF-8 bytes, inclusive.
 pub const MAX_REQUEST_BYTES: usize = 1_048_576;
+/// Maximum request ID of 9,007,199,254,740,991 (2^53 - 1), inclusive.
 pub const MAX_REQUEST_ID: u64 = 9_007_199_254_740_991;
+/// Maximum unsigned 64-bit decimal value of 18,446,744,073,709,551,615,
+/// inclusive.
 pub const MAX_U64: u64 = u64::MAX;
 
+/// A request ID in the inclusive range 1 to `MAX_REQUEST_ID`.
+/// JSON transport requires an integer token without a fraction or exponent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RequestId(u64);
 
+/// Reports an out-of-range request ID or an exhausted ID sequence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestIdExhausted;
 
@@ -32,6 +47,7 @@ impl fmt::Display for RequestIdExhausted {
 impl std::error::Error for RequestIdExhausted {}
 
 impl RequestId {
+    /// Creates an ID or returns `RequestIdExhausted` outside the supported range.
     pub fn new(value: u64) -> Result<Self, RequestIdExhausted> {
         if (1..=MAX_REQUEST_ID).contains(&value) {
             Ok(Self(value))
@@ -40,6 +56,7 @@ impl RequestId {
         }
     }
 
+    /// Returns the first request ID, which is 1.
     pub fn first() -> Self {
         Self(1)
     }
@@ -48,6 +65,7 @@ impl RequestId {
         self.0
     }
 
+    /// Returns the next ID or `RequestIdExhausted` at `MAX_REQUEST_ID`.
     pub fn next(self) -> Result<Self, RequestIdExhausted> {
         self.0
             .checked_add(1)
@@ -113,10 +131,13 @@ impl<'de> Deserialize<'de> for RequestId {
     }
 }
 
+/// An unidentifiable envelope fault with code `invalid-request`.
+/// No response text is available for this fault.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProtocolError;
 
 impl ProtocolError {
+    /// Returns the stable wire code `invalid-request`.
     pub fn code(self) -> &'static str {
         "invalid-request"
     }
@@ -130,6 +151,7 @@ impl fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+/// A protocol operation with a kebab-case wire name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Operation {
@@ -152,6 +174,7 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// Parses a kebab-case wire name or returns `None` if it is unknown.
     pub fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "create" => Self::Create,
@@ -196,6 +219,9 @@ impl Operation {
     }
 }
 
+/// A kebab-case rejection code.
+/// Unknown and released variants distinguish absent history from retained history.
+/// Capacity variants report source, frame, or observation registry limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
@@ -214,11 +240,15 @@ pub enum ErrorCode {
     ReferenceInUse,
     UnknownSource,
     ReleasedSource,
+    /// The frame was never declared or its release history was evicted.
     UnknownFrame,
+    /// The frame was explicitly removed and its marker is retained.
     ReleasedFrame,
     UnknownObservation,
     ReleasedObservation,
+    /// The output revision number is above the current kind sequence.
     UnknownRevision,
+    /// The output revision was superseded by a newer kind revision.
     RevisionReleased,
     SourceCapacity,
     FrameCapacity,
@@ -907,12 +937,25 @@ impl InitializationErrorResponse {
     }
 }
 
+/// Owns one `SessionOwner` and correlates JSON request text by request ID.
+///
+/// Unidentifiable envelopes return `Err(ProtocolError)` without response text
+/// or high-water advancement. These include bad JSON, non-object values, wrong
+/// `type`, missing or invalid `requestId`, JSON numbers outside the finite `f64`
+/// range, and text over 1,048,576 UTF-8 bytes.
+///
+/// The first identified ID above the high-water mark advances it before command
+/// decoding or domain execution. Malformed commands and domain rejections
+/// consume that ID. An ID equal to the mark returns `duplicate-request`; a lower
+/// ID returns `stale-request`. Neither rejection advances the mark.
+/// Accepted and rejected commands return correlated JSON text in `Ok`.
 pub struct ProtocolHandler {
     owner: SessionOwner,
     request_high_water: u64,
 }
 
 impl ProtocolHandler {
+    /// Creates a handler with no session and a zero request high-water mark.
     pub fn new() -> Self {
         Self {
             owner: SessionOwner::new(),
@@ -920,10 +963,13 @@ impl ProtocolHandler {
         }
     }
 
+    /// Returns the owned session owner for native queries.
     pub fn owner(&self) -> &SessionOwner {
         &self.owner
     }
 
+    /// Handles one JSON request string under the correlation contract above.
+    /// Returns response JSON text or `Err(ProtocolError)` for an unidentifiable envelope.
     pub fn handle(&mut self, request: &str) -> Result<String, ProtocolError> {
         if request.len() > MAX_REQUEST_BYTES {
             return Err(ProtocolError);
