@@ -76,7 +76,7 @@ listed above. The WASM
 binary contains the domain model, canonical JSON protocol and serialization
 codec together with Rust standard library and `wasm-bindgen` runtime code.
 The `analysis_bg.wasm` SHA-256 is
-`7d6f7cee58aefabcdfce06aa25fe9f1317eeea75777f55a1d4af3113eea89072`.
+`62e40f5b60728f261f33e39d590fd440977de70ae77529dc63540e606356ab4c`.
 
 The values above are raw uncompressed file sizes.
 
