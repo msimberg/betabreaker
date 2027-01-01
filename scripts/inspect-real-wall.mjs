@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { spawnSync, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inspectMp4, Mp4MetadataError } from "./lib/mp4-metadata.mjs";
+import { validateInputPathPolicy } from "./lib/path-policy.mjs";
 
 class InputIoError extends Error {}
 
@@ -113,6 +114,18 @@ async function main() {
   });
   if (trackedMedia.error !== undefined || trackedMedia.status !== 0 || trackedMedia.stdout.trim() !== "") {
     policyFailure("Tracked MP4 files are not allowed");
+    return;
+  }
+
+  let inputPolicy;
+  try {
+    inputPolicy = validateInputPathPolicy(scriptRepoRoot, inputAbs);
+  } catch (error) {
+    policyFailure(`Cannot validate input path: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  if (inputPolicy !== null) {
+    policyFailure(inputPolicy);
     return;
   }
 

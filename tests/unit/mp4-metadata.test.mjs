@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { inspectMp4, Mp4MetadataError } from "../../scripts/lib/mp4-metadata.mjs";
+import { validateInputPathPolicy } from "../../scripts/lib/path-policy.mjs";
 
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MATRICES = {
   0: [65536, 0, 0, 0, 65536, 0, 0, 0, 1073741824],
   90: [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824],
@@ -425,4 +430,40 @@ test("stsd sample entries enforce declared bounds and counts", () => {
   const stsd36 = box("stsd", full(0, 0, concat(u32(1), entry36)));
   const boundaryResult = inspectMp4(readerFor(replaceStsdInMovie(makeMovie(), 1, stsd36)));
   assert.equal(boundaryResult.mediaFormat.videoCodec, "hvc1");
+});
+
+test("input path policy separates missing files from asset and symlink violations", () => {
+  const tempRoot = fs.mkdtempSync(path.join(repoRoot, "node_modules", ".path-policy-"));
+  const links = [];
+  try {
+    const missing = path.join(tempRoot, "missing.mp4");
+    assert.equal(validateInputPathPolicy(repoRoot, missing), null);
+
+    const regular = path.join(tempRoot, "regular.mp4");
+    fs.writeFileSync(regular, Uint8Array.of(0));
+    assert.equal(validateInputPathPolicy(repoRoot, regular), null);
+
+    const assetInput = path.join(repoRoot, "build", "wasm", "nonexistent-probe.mp4");
+    assert.equal(fs.existsSync(assetInput), false);
+    assert.match(validateInputPathPolicy(repoRoot, assetInput), /asset directory/);
+    assert.equal(fs.existsSync(assetInput), false);
+
+    const realDirectory = path.join(tempRoot, "real");
+    fs.mkdirSync(realDirectory);
+    const parentLink = path.join(tempRoot, "parent-link");
+    fs.symlinkSync(realDirectory, parentLink, "dir");
+    links.push(parentLink);
+    assert.match(
+      validateInputPathPolicy(repoRoot, path.join(parentLink, "probe.mp4")),
+      /symlink/,
+    );
+
+    const assetLink = path.join(tempRoot, "asset-link.mp4");
+    fs.symlinkSync(path.join(repoRoot, "app", "src", "main.ts"), assetLink, "file");
+    links.push(assetLink);
+    assert.match(validateInputPathPolicy(repoRoot, assetLink), /asset directory/);
+  } finally {
+    for (const link of links) fs.unlinkSync(link);
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
