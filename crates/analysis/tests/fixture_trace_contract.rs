@@ -425,6 +425,37 @@ fn event(kind: TraceEventKind, timestamp: &str) -> TraceEvent {
     }
 }
 
+fn trace_with_events(count: usize) -> TraceLog {
+    let mut log = TraceLog::new(1).expect("session");
+    for _ in 0..count {
+        log.push_event(event(TraceEventKind::FrameDeclared, "0"))
+            .expect("event");
+    }
+    log
+}
+
+#[test]
+fn trace_serialization_enforces_byte_cap() {
+    let mut low = 0_usize;
+    let mut high = MAX_TRACE_EVENTS;
+    while low < high {
+        let middle = low + (high - low + 1) / 2;
+        if trace_with_events(middle).to_json().is_ok() {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+
+    let log = trace_with_events(low);
+    let text = log.to_json().expect("under cap");
+    assert!(text.len() <= MAX_TRACE_BYTES);
+    assert_eq!(TraceLog::from_json(&text).expect("round trip"), log);
+    assert!(low + 1 < MAX_TRACE_EVENTS);
+    let error = trace_with_events(low + 1).to_json().expect_err("over cap");
+    assert_eq!(error.code(), "size-limit");
+}
+
 #[test]
 fn trace_public_round_trip_covers_kinds_options_and_decimal_bounds() {
     let empty = TraceLog::new(7).expect("empty log");

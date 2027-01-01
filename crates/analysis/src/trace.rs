@@ -222,9 +222,14 @@ impl TraceLog {
     }
 
     /// Serializes compact JSON and omits optional fields that are `None`.
-    /// Returns `invalid-format` if serialization fails.
+    /// Returns `invalid-format` if serialization fails or `size-limit` when the
+    /// serialized JSON exceeds `MAX_TRACE_BYTES`.
     pub fn to_json(&self) -> Result<String, TraceError> {
-        serde_json::to_string(self).map_err(|_| TraceError::InvalidFormat)
+        let text = serde_json::to_string(self).map_err(|_| TraceError::InvalidFormat)?;
+        if text.len() > MAX_TRACE_BYTES {
+            return Err(TraceError::SizeLimit);
+        }
+        Ok(text)
     }
 
     /// Parses and validates trace JSON up to `MAX_TRACE_BYTES`.
