@@ -17,7 +17,8 @@
     "check": "npm run clean && npm run check:steps",
     "check:steps": "npm run check:rust && npm run test:unit && npm run check:ts && npm run test:browser && npm run test:browser:dev",
     "dev": "npm run build:wasm && vite --host 127.0.0.1 --port 5173 --strictPort",
-    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "inspect:real-wall": "node scripts/inspect-real-wall.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
