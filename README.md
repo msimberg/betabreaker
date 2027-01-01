@@ -60,6 +60,10 @@ port.
 
 ## Check the implementation
 
+GitHub Actions runs the repository checks on pushes to `main` and on pull
+requests. The `CI` workflow runs `npm run check` inside the pinned Nix
+development shell.
+
 Run all checks from a clean `build/` directory:
 
 ```sh
