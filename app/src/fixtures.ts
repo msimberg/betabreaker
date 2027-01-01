@@ -11,6 +11,7 @@
 import {
   encodeOperationRequest,
   isOpaqueIdentifier,
+  isWellFormedUnicode,
   parsePositiveU64,
   parseResponseText,
   parseSignedI64,
@@ -238,6 +239,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function containsUnpairedSurrogate(value: unknown): boolean {
+  if (typeof value === "string") {
+    return !isWellFormedUnicode(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsUnpairedSurrogate);
+  }
+  if (isRecord(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (!isWellFormedUnicode(key) || containsUnpairedSurrogate(item)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function field(record: Record<string, unknown>, key: string): unknown {
   if (!Object.hasOwn(record, key)) {
     fail("missing-field");
@@ -280,7 +298,7 @@ function arrayField(record: Record<string, unknown>, key: string): unknown[] {
 
 function stringField(record: Record<string, unknown>, key: string): string {
   const value = field(record, key);
-  if (typeof value !== "string") {
+  if (typeof value !== "string" || !isWellFormedUnicode(value)) {
     fail("invalid-field");
   }
   return value;
@@ -921,17 +939,23 @@ function validationError(error: unknown): { ok: false; code: FixtureErrorCode } 
 
 /**
  * Parses and validates manifest JSON up to `MAX_MANIFEST_BYTES`.
- * Oversized text returns `size-limit`, malformed JSON returns `invalid-json`,
- * and invalid content returns the applicable validation code.
+ * Oversized text returns `size-limit`. Malformed JSON or unpaired surrogates
+ * return `invalid-json`. Other invalid content returns its validation code.
  */
 export function parseFixtureManifest(text: string): FixtureResult<FixtureManifest> {
   if (utf8ByteLength(text) > MAX_MANIFEST_BYTES) {
     return { ok: false, code: "size-limit" };
   }
+  if (!isWellFormedUnicode(text)) {
+    return { ok: false, code: "invalid-json" };
+  }
   let input: unknown;
   try {
     input = JSON.parse(text);
   } catch {
+    return { ok: false, code: "invalid-json" };
+  }
+  if (containsUnpairedSurrogate(input)) {
     return { ok: false, code: "invalid-json" };
   }
   try {

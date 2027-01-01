@@ -250,6 +250,35 @@ test("manifest negative and integer-float vectors preserve cross-language codes"
       assert.equal(Object.is(result.value.videos[0].frames[0].expectedPanels[0].sampleRegion.x, -0), false);
     }
   }
+  const unicodeEscape = (codeUnit) => "\\" + "u" + codeUnit;
+  const baseText = JSON.stringify(baseManifest());
+  const nameFragment = '"name":"plan-a"';
+  assert.ok(baseText.includes(nameFragment));
+  const replaceName = (replacement) => {
+    const text = baseText.replace(nameFragment, replacement);
+    assert.notEqual(text, baseText);
+    return text;
+  };
+  for (const codeUnit of ["d800", "dfff"]) {
+    assert.deepEqual(
+      parseFixtureManifest(replaceName(`"name":"${unicodeEscape(codeUnit)}"`)),
+      { ok: false, code: "invalid-json" },
+    );
+  }
+  assert.deepEqual(
+    parseFixtureManifest(replaceName(`"name":"${String.fromCharCode(0xd800)}"`)),
+    { ok: false, code: "invalid-json" },
+  );
+  const validPair = unicodeEscape("d83d") + unicodeEscape("de00");
+  const valid = parseFixtureManifest(replaceName(`"name":"${validPair}"`));
+  assert.equal(valid.ok, true);
+  if (valid.ok) {
+    assert.equal(valid.value.planningFixtures[0].name, String.fromCodePoint(0x1f600));
+  }
+  assert.deepEqual(
+    parseFixtureManifest(replaceName(`"${unicodeEscape("d800")}":"plan-a"`)),
+    { ok: false, code: "invalid-json" },
+  );
 });
 
 test("raw negative-zero JSON tokens follow manifest field rules", () => {
@@ -429,6 +458,16 @@ test("invalid planning input returns before execution", async () => {
   });
   assert.deepEqual(result, { ok: false, code: "invalid-field" });
   assert.equal(called, false);
+
+  const badNameFixture = baseManifest().planningFixtures[0];
+  badNameFixture.name = String.fromCharCode(0xd800);
+  let replayCalls = 0;
+  const replayResult = await replayPlanningFixture(badNameFixture, () => {
+    replayCalls += 1;
+    return "{}";
+  });
+  assert.deepEqual(replayResult, { ok: false, code: "invalid-field" });
+  assert.equal(replayCalls, 0);
 });
 
 test("generated media remains ignored and untracked", () => {

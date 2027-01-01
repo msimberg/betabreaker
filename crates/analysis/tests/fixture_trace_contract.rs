@@ -165,6 +165,22 @@ fn manifest_negative_vectors_share_stable_codes() {
     let mut value = base_manifest_value();
     value["videos"][0]["width"] = json!(4097);
     assert_eq!(manifest_error(value).code(), "size-limit");
+    let base = base_manifest_text();
+    for bad in [
+        base.replacen("\"name\":\"plan-a\"", "\"name\":\"\\ud800\"", 1),
+        base.replacen("\"name\":\"plan-a\"", "\"\\ud800\":\"plan-a\"", 1),
+    ] {
+        assert_ne!(bad, base);
+        assert_eq!(
+            FixtureManifest::from_json(&bad)
+                .expect_err("unpaired surrogate")
+                .code(),
+            "invalid-json"
+        );
+    }
+    let good = base.replacen("\"name\":\"plan-a\"", "\"name\":\"\\ud83d\\ude00\"", 1);
+    assert_ne!(good, base);
+    assert!(FixtureManifest::from_json(&good).is_ok());
 }
 
 #[test]
