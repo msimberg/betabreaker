@@ -1,3 +1,8 @@
+/**
+ * Browser entry module with one module Web Worker and one exported client.
+ * Wires the DOM status and session display.
+ * Starts the client by module side effect.
+ */
 import {
   AnalysisClient,
   ClientClosedError,
@@ -18,6 +23,12 @@ let terminal = false;
 let hostReady = false;
 let notReadyErrorVisible = false;
 
+/**
+ * Singleton client for page scripts and browser tests.
+ * The module starts it by side effect. A `pagehide` event closes it when
+ * `event.persisted` is false. Back-forward cache then preserves worker and
+ * session state.
+ */
 export const analysisClient = new AnalysisClient(new Worker(new URL("./worker.ts", import.meta.url), {
   type: "module",
   name: "analysis",
