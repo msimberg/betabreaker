@@ -66,6 +66,7 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
   const result = await page.evaluate(async (input) => {
     const fixtureMod = await import("/__fixture_modules__/fixtures.mjs");
     const traceMod = await import("/__fixture_modules__/trace.mjs");
+    const oversizedTrace = traceMod.parseTraceLog(" ".repeat(traceMod.MAX_TRACE_BYTES + 1));
     const manifestResult = fixtureMod.parseFixtureManifest(input.manifestText);
     const positiveTraces = input.traceVectors.positive.map((vector) => ({
       name: vector.name,
@@ -83,6 +84,26 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
       name: vector.name,
       result: fixtureMod.parseFixtureManifest(vector.input),
     }));
+
+    const baseText = JSON.stringify(input.baseManifest);
+    const regionFragment = '"sampleRegion":{"x":14,"y":12,';
+    const regionReplacement = '"sampleRegion":{"x":-0,"y":12,';
+    const widthFragment = '"width":64,';
+    const widthReplacement = '"width":-0,';
+    for (const fragment of [regionFragment, widthFragment]) {
+      if (!baseText.includes(fragment) || baseText.split(fragment).length !== 2) {
+        throw new Error(`Expected one manifest fragment: ${fragment}`);
+      }
+    }
+    const regionText = baseText.replace(regionFragment, regionReplacement);
+    const widthText = baseText.replace(widthFragment, widthReplacement);
+    if (!regionText.includes(regionReplacement) || !widthText.includes(widthReplacement)) {
+      throw new Error("Raw negative-zero replacement failed");
+    }
+    const rawNegativeZero = {
+      region: fixtureMod.parseFixtureManifest(regionText),
+      width: fixtureMod.parseFixtureManifest(widthText),
+    };
 
     const response = await fetch("/analysis.js");
     const jsText = await response.text();
@@ -114,11 +135,14 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
       negativeTraces,
       negativeManifests,
       positiveManifests,
+      rawNegativeZero,
+      oversizedTrace,
       plans,
     };
   }, {
     manifestText,
     manifest,
+    baseManifest: baseManifest(),
     traceVectors,
     planningGolden,
     negativeVectors,
@@ -138,6 +162,9 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
     const expected = traceVectors.negative.find((candidate) => candidate.name === vector.name);
     assert.deepEqual(vector.result, { ok: false, code: expected.expectedCode }, vector.name);
   }
+
+  assert.deepEqual(result.oversizedTrace, { ok: false, code: "size-limit" });
+
   for (const vector of result.negativeManifests) {
     const expected = negativeVectors.find((candidate) => candidate.name === vector.name);
     assert.deepEqual(vector.result, { ok: false, code: expected.expectedCode }, vector.name);
@@ -152,6 +179,15 @@ test("pure loaders and isolated WASM planning match golden vectors", async ({ pa
       assert.deepEqual(vector.result.value, expected, vector.name);
     }
   }
+
+  assert.equal(result.rawNegativeZero.region.ok, true);
+  if (result.rawNegativeZero.region.ok) {
+    const x = result.rawNegativeZero.region.value.videos[0].frames[0].expectedPanels[0].sampleRegion.x;
+    assert.equal(x, 0);
+    assert.equal(Object.is(x, -0), false);
+  }
+  assert.deepEqual(result.rawNegativeZero.width, { ok: false, code: "invalid-field" });
+
   for (const [planIndex, plan] of result.plans.entries()) {
     assert.equal(plan.replay.ok, true, plan.name);
     const golden = planningGolden.plans[planIndex];

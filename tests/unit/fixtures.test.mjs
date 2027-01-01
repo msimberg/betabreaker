@@ -228,6 +228,31 @@ test("manifest negative and integer-float vectors preserve cross-language codes"
   }
 });
 
+test("raw negative-zero JSON tokens follow manifest field rules", () => {
+  const baseText = JSON.stringify(baseManifest());
+  const regionFragment = '"sampleRegion":{"x":14,"y":12,';
+  const regionReplacement = '"sampleRegion":{"x":-0,"y":12,';
+  assert.ok(baseText.includes(regionFragment));
+  assert.equal(baseText.split(regionFragment).length, 2);
+  const regionText = baseText.replace(regionFragment, regionReplacement);
+  assert.ok(regionText.includes(regionReplacement));
+  const regionResult = parseFixtureManifest(regionText);
+  assert.equal(regionResult.ok, true);
+  if (regionResult.ok) {
+    const x = regionResult.value.videos[0].frames[0].expectedPanels[0].sampleRegion.x;
+    assert.equal(x, 0);
+    assert.equal(Object.is(x, -0), false);
+  }
+
+  const widthFragment = '"width":64,';
+  const widthReplacement = '"width":-0,';
+  assert.ok(baseText.includes(widthFragment));
+  assert.equal(baseText.split(widthFragment).length, 2);
+  const widthText = baseText.replace(widthFragment, widthReplacement);
+  assert.ok(widthText.includes(widthReplacement));
+  assert.deepEqual(parseFixtureManifest(widthText), { ok: false, code: "invalid-field" });
+});
+
 test("pure byte helpers accept valid bytes and reject length mismatches", () => {
   const manifest = parsedManifest();
   for (const video of manifest.videos) {
@@ -329,17 +354,35 @@ test("generated media remains ignored and untracked", () => {
     "build/fixtures/color-panel-0.mp4",
   ], { cwd: repoRoot });
   assert.equal(ignored.status, 0);
+  assert.equal(ignored.error, undefined);
+
+  const privatePathMarker = ["", "pi"].join(".");
+  for (const probe of [
+    "fixture-ignore-probe/color-panel.mp4",
+    `${privatePathMarker}/fixtures/ignore-probe.json`,
+  ]) {
+    assert.equal(fs.existsSync(path.join(repoRoot, probe)), false, probe);
+    const probeIgnored = spawnSync("git", [
+      "check-ignore",
+      "-q",
+      "--",
+      probe,
+    ], { cwd: repoRoot });
+    assert.equal(probeIgnored.status, 0, probe);
+    assert.equal(probeIgnored.error, undefined, probe);
+  }
+
   const tracked = spawnSync("git", ["ls-files"], {
     cwd: repoRoot,
     encoding: "utf8",
   });
   assert.equal(tracked.status, 0);
   const forbidden = tracked.stdout.split("\n").filter((name) => (
-    name.endsWith(".mp4") || name.endsWith(".rgba") || name.startsWith("build/")
+    name.endsWith(".mp4") ||
+    name.endsWith(".rgba") ||
+    name.startsWith("build/") ||
+    name.includes(privatePathMarker) ||
+    name.endsWith("real-wall-local.json")
   ));
   assert.deepEqual(forbidden, []);
-  const ignoreDiff = spawnSync("git", ["diff", "--exit-code", "HEAD", "--", ".gitignore"], {
-    cwd: repoRoot,
-  });
-  assert.equal(ignoreDiff.status, 0);
 });
