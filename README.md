@@ -99,4 +99,5 @@ Application source is in `app/`, Rust crates are in `crates/`, and tests are in
 browser-test output go below `build/`. Dependencies go in `node_modules/`.
 Git ignores these generated and installed paths.
 
-`docs/dependencies.md` records package evidence and delivered notices.
+`docs/dependencies.md` explains delivered and build-only dependencies and their
+licence and notice obligations.
