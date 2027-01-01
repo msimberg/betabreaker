@@ -61,8 +61,9 @@ port.
 ## Check the implementation
 
 GitHub Actions runs the repository checks on pushes to `main` and on pull
-requests. The `CI` workflow runs `npm run check` inside the pinned Nix
-development shell.
+requests. The `CI` workflow cleans `build/`, restores the Cargo and npm caches,
+and runs `npm run check:steps` inside the pinned Nix development shell. Local
+`npm run check` still cleans `build/` and then runs `npm run check:steps`.
 
 Run all checks from a clean `build/` directory:
 
