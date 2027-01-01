@@ -467,3 +467,19 @@ test("input path policy separates missing files from asset and symlink violation
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("orphan track metadata reports missing box instead of type errors", () => {
+  const orphans = [
+    container("trak", makeTkhd(0, 2, MATRICES[0], 64, 48)),
+    container("mdia", makeMdhd(0, 90000, 3235693)),
+    container("mdia", box("hdlr", full(0, 0, concat(u32(0), ascii("vide"))))),
+    container("stbl", makeStsd("vide", "hvc1", 64, 48)),
+  ];
+  for (const orphan of orphans) {
+    const bytes = concat(makeFtyp(), container("moov", makeMvhd(0)), orphan);
+    assert.throws(
+      () => inspectMp4(readerFor(bytes)),
+      (error) => error instanceof Mp4MetadataError && error.code === "missing-box",
+    );
+  }
+});

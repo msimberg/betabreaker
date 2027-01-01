@@ -245,6 +245,13 @@ export function inspectMp4(reader) {
         state.tracks.push(currentTrack);
       }
 
+      const needsTrack = (box.type === "tkhd" && parentType === "trak")
+        || ((box.type === "mdhd" || box.type === "hdlr") && parentType === "mdia")
+        || (box.type === "stsd" && parentType === "stbl");
+      if (needsTrack && currentTrack === null) {
+        fail("missing-box", "track metadata requires a parent trak");
+      }
+
       if (box.type === "ftyp" && parentType === null) {
         if (state.ftyp !== null) fail("duplicate-box", "duplicate ftyp box");
         state.ftyp = parseFtyp(payload);
