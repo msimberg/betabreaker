@@ -195,11 +195,17 @@ type PendingExpectation = {
  * `close` rejects startup and pending operations with `ClientClosedError`, terminates
  * the worker, removes listeners, and invokes no error callback.
  *
- * `assertRequestEncoding` throws `TypeError` only for unpaired UTF-16 surrogates.
- * These local failures follow the pre-Ready or post-Ready failure path.
- * Request text over 1,048,576 UTF-8 bytes passes the local encoding check.
- * The worker and Rust handler reject it as an unidentifiable `invalid-request`
- * fault, which follows the worker fatal path and the client failure path.
+ * Operations before Ready reject with `NotReadyError` before validation or
+ * encoding, post no message, and consume no request ID. After Ready, local
+ * revision and ceiling checks plus request-ID exhaustion reject only that
+ * operation with `OperationRejectedError`, post no message, and consume no request ID.
+ *
+ * The pre-allocation `assertRequestEncoding(command)` check throws `TypeError`
+ * only for unpaired UTF-16 surrogates. After Ready, its failure follows the fatal
+ * path before request-ID allocation or posting. Request text over 1,048,576 UTF-8
+ * bytes passes the local encoding check. The worker and Rust handler reject it as
+ * an unidentifiable `invalid-request` fault, which follows the worker fatal path
+ * and the client failure path.
  *
  * A response ID at or below `lastIssued` with no pending entry is ignored.
  * A response ID above `lastIssued` is a protocol failure. It follows the
