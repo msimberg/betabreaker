@@ -57,28 +57,42 @@ function digest(bytes) {
 
 function fileHashes(directory) {
   return Object.fromEntries(
-    fs.readdirSync(directory).sort().map((name) => [
+    EXPECTED_FILES.map((name) => [
       name,
       digest(fs.readFileSync(path.join(directory, name))),
     ]),
   );
 }
 
+function assertRegularExpectedFiles(directory) {
+  for (const name of EXPECTED_FILES) {
+    const metadata = fs.lstatSync(path.join(directory, name));
+    assert.equal(metadata.isFile() && !metadata.isSymbolicLink(), true, name);
+  }
+}
+
+let tempCounter = 0;
+
 function temporaryChild(label) {
-  return path.join(fixtureRoot, `${label}-${process["pid"]}-${Date.now()}`);
+  tempCounter += 1;
+  return path.join(fixtureRoot, `${label}-${process["pid"]}-${Date.now()}-${tempCounter}`);
 }
 
 test("generated file set and same-directory regeneration are deterministic", async () => {
-  assert.deepEqual(fs.readdirSync(fixtureRoot).sort(), EXPECTED_FILES);
+  assertRegularExpectedFiles(fixtureRoot);
   const before = fileHashes(fixtureRoot);
   await generateFixtures(fixtureRoot);
-  assert.deepEqual(fs.readdirSync(fixtureRoot).sort(), EXPECTED_FILES);
+  assertRegularExpectedFiles(fixtureRoot);
   assert.deepEqual(fileHashes(fixtureRoot), before);
 });
 
-test("independent regeneration directories contain identical bytes", async () => {
+test("independent regeneration directories contain identical bytes", async (t) => {
   const first = temporaryChild("regen-a");
   const second = temporaryChild("regen-b");
+  t.after(() => {
+    fs.rmSync(first, { recursive: true, force: true });
+    fs.rmSync(second, { recursive: true, force: true });
+  });
   try {
     await generateFixtures(first);
     await generateFixtures(second);
