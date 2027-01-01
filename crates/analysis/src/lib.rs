@@ -1121,7 +1121,9 @@ impl SessionOwner {
         domain::remove_observation(self, session_id, expected_revision, observation_id)
     }
 
-    /// Returns `InvalidValue` for non-finite, non-unit, or non-orthogonal vectors.
+    /// Requires finite declared vectors with `abs(norm - 1) <= 1e-6` and an
+    /// absolute axis dot product `<= 1e-6`. Returns `InvalidValue` otherwise and
+    /// stores accepted vectors unchanged.
     pub fn set_orientation(
         &mut self,
         session_id: SessionId,
@@ -1131,7 +1133,8 @@ impl SessionOwner {
         domain::set_orientation(self, session_id, expected_revision, orientation)
     }
 
-    /// Returns `InvalidValue` for a non-finite or non-unit down vector.
+    /// Requires a finite declared down vector with `abs(norm - 1) <= 1e-6`.
+    /// Returns `InvalidValue` otherwise and stores an accepted vector unchanged.
     pub fn set_gravity(
         &mut self,
         session_id: SessionId,
