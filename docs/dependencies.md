@@ -102,9 +102,8 @@ create browser-distribution notice requirements.
 Browser source imports no npm package. All npm packages installed through
 `package.json` serve development, building or testing:
 
-- Vite, Rollup and esbuild run the development server, transform TypeScript
-  and bundle production files. The `package.json` override on `esbuild`
-  selects a patched release within Vite's supported dependency range.
+- Vite and Rolldown run the development server, transform TypeScript and
+  bundle production files.
 - TypeScript performs strict type checking without emitting JavaScript.
 - Playwright drives headless Chromium for the production-preview and
   development-server browser tests.
@@ -112,9 +111,8 @@ Browser source imports no npm package. All npm packages installed through
   `picomatch`, `tinyglobby`, `picocolors` and `@types/estree` provide CSS
   handling, source maps, identifiers, file matching and terminal formatting
   to those tools.
-- Platform-specific binary packages (for example Linux x64 builds of esbuild,
-- Platform-specific binary packages (for example Linux x64 builds of esbuild,
-  Rollup and the TypeScript compiler) run on the build host. Packages for
+- Platform-specific binary packages (for example Linux x64 builds of Rolldown
+  and the TypeScript compiler) run on the build host. Packages for
   other operating systems and CPU architectures are not installed or
   executed on this platform.
 

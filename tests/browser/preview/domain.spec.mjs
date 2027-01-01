@@ -2,18 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
+import { entryModuleUrl } from "../entry-module.mjs";
+
 const manifest = JSON.parse(
   readFileSync(new URL("../../../build/protocol-vectors/manifest.json", import.meta.url), "utf8"),
 );
 const transportScript = manifest.scripts.find((script) => script.name === "browser-transport");
-
-async function entryModuleUrl(page) {
-  const source = await page.locator('script[type="module"]').getAttribute("src");
-  if (!source) {
-    throw new Error("The entry module script is missing");
-  }
-  return new URL(source, page.url()).href;
-}
 
 async function installObserver(page) {
   await page.addInitScript(() => {

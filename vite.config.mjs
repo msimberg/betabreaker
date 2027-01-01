@@ -1,17 +1,19 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
-// The package.json esbuild override selects a patched release in Vite's supported
-// range. Keep it until Vite's own dependency range includes that fix.
+const appDir = fileURLToPath(new URL("./app", import.meta.url));
+
 export default defineConfig({
   root: "app",
   publicDir: "../build/wasm",
   cacheDir: "../build/vite-cache",
   build: {
+    manifest: true,
     modulePreload: false,
     outDir: "../build/web",
     emptyOutDir: true,
     rollupOptions: {
-      input: ["app/index.html", "app/src/main.ts"],
+      input: [`${appDir}/index.html`, `${appDir}/src/main.ts`],
       preserveEntrySignatures: "strict",
     },
   },
