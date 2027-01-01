@@ -1,18 +1,4 @@
-# Coding guidelines
-
-## Architecture decisions
-
-Use the [ADR skill](../.agents/skills/adr-skill/SKILL.md) for significant
-architectural choices with meaningful alternatives. Use its conventions for new
-records rather than writing an unrelated format.
-
-Keep `../docs/architecture.md` aligned with the implemented system. It is a
-description of the current architecture, not a history of proposed designs.
-
-## Software design
-
-For all software work, follow the [A Philosophy of Software Design
-skill](../.agents/skills/a-philosophy-of-software-design/SKILL.md).
+# Conventions
 
 ## Writing
 
@@ -67,6 +53,9 @@ Cover meaningful boundary conditions and observed failures when they affect the
 contract, including operational limits and error cases where applicable. Do not
 discard necessary coverage merely to keep the test count small.
 
+Run the checks documented in `../README.md` for the changed area and review the
+complete diff.
+
 ## Evidence and measurements
 
 Distinguish sourced facts, design decisions, inferences and unmeasured
@@ -76,6 +65,19 @@ available, record that instead of inventing a number or a reason for one.
 For a technology, runtime or model claim, use a primary source where possible.
 State the artefact, version, licence and other context that affects the claim.
 Link to the primary source.
+
+## Dependencies and notices
+
+Before adding or changing a dependency, check that its licence permits the
+delivered browser distribution. Update `../THIRD_PARTY_NOTICES.md` with the
+required notices for delivered code and do not merge unknown or unsuitable
+licence obligations.
+
+Update `dependencies.md` only when a component's role, delivered-versus-build
+status, licence consequence or non-obvious provenance changes. Leave routine
+exact versions and integrity hashes in manifests and lockfiles rather than
+copying them into documentation. Keep build-only and development-only packages
+distinct from code distributed in `build/web/`.
 
 ## Commit messages
 
