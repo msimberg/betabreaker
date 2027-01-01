@@ -29,17 +29,19 @@ disposes empty analysis sessions. Video analysis is not implemented yet.
 Install Nix, then run these commands in the repository root:
 
 ```sh
-nix-shell --run 'npm ci'
+nix develop --command npm ci
 ```
 
-The shell pins the Rust, WebAssembly, Node.js, and Chromium tools with the Nix
-release URL and tree hash in `shell.nix`. It disables Playwright browser
-downloads and selects the Chromium executable from the same Nix package.
+The development shell pins the Rust, WebAssembly, Node.js, and Chromium tools
+with the `inputs.nixpkgs` pin in `flake.nix` and the committed `flake.lock`,
+which locks its exact revision and integrity hash. It disables Playwright
+browser downloads and selects the Chromium executable from the same Nix
+package.
 
 ## Run the application
 
 ```sh
-nix-shell
+nix develop
 npm run dev
 ```
 
@@ -49,8 +51,8 @@ worker boundary. The server fails if port 5173 is in use.
 Build and serve the production files with:
 
 ```sh
-nix-shell --run 'npm run build'
-nix-shell --run 'npm run preview'
+nix develop --command npm run build
+nix develop --command npm run preview
 ```
 
 Open `http://127.0.0.1:4173`. The preview server also requires a free strict
@@ -61,19 +63,19 @@ port.
 Run all checks from a clean `build/` directory:
 
 ```sh
-nix-shell --run 'npm run check'
+nix develop --command npm run check
 ```
 
 The individual commands are:
 
 ```sh
-nix-shell --run 'cargo fmt --all -- --check'
-nix-shell --run 'npm run check:rust'
-nix-shell --run 'npm run test:unit'
-nix-shell --run 'npm run check:ts'
-nix-shell --run 'npm run build'
-nix-shell --run 'npm run test:browser'
-nix-shell --run 'npm run test:browser:dev'
+nix develop --command cargo fmt --all -- --check
+nix develop --command npm run check:rust
+nix develop --command npm run test:unit
+nix develop --command npm run check:ts
+nix develop --command npm run build
+nix develop --command npm run test:browser
+nix develop --command npm run test:browser:dev
 ```
 
 `npm run test:browser` builds the application before Playwright starts and stops

@@ -123,9 +123,12 @@ of their code is imported by browser modules or distributed in `build/web/`.
 
 ## Nix development toolchain
 
-`shell.nix` pins a nixpkgs release archive by revision and tree hash. It
-supplies the Rust compiler and Cargo, `rustfmt`, Clippy, the LLD linker,
-`wasm-bindgen-cli`, Node.js with npm, and Chromium.
+`flake.nix` declares a `nixpkgs` flake input for the same nixpkgs revision in the
+`26.11` release series as the previous pinned release archive. The committed
+`flake.lock` locks its exact revision and integrity hash, so `nix develop`
+reproduces the same toolchain. The shell supplies the Rust compiler and Cargo,
+`rustfmt`, Clippy, the LLD linker, `wasm-bindgen-cli`, Node.js with npm, and
+Chromium.
 
 Two toolchain constraints affect the project beyond ordinary build use:
 

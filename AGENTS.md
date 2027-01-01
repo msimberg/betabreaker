@@ -11,6 +11,7 @@
   when reducing complexity, or when information hiding and cognitive load
   matter.
 - Keep the change within the requested scope.
+- Use `nix develop` for the repository's Nix environment.
 
 ## Architecture decisions
 
