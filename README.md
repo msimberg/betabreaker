@@ -86,7 +86,8 @@ nix develop --command npm run test:browser:dev
 
 `npm run test:browser` builds the application before Playwright starts and stops
 its preview server. `npm run test:browser:dev` independently starts and stops
-the development server. Both use headless Chromium and run serially.
+the development server. Both use headless Chromium. Preview tests run with two
+workers, and dev tests run serially.
 
 `npm run test:unit` and `npm run test:browser` regenerate deterministic synthetic
 fixtures in `build/fixtures/` before they run tests. Use
