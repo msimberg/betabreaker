@@ -13,7 +13,9 @@ use std::str::FromStr;
 use std::sync::{Arc, Weak};
 
 mod domain;
+pub mod fixture;
 pub mod protocol;
+pub mod trace;
 
 pub use protocol::{ErrorCode, ProtocolError, ProtocolHandler, RequestId};
 

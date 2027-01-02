@@ -77,6 +77,7 @@ The individual commands are:
 nix develop --command cargo fmt --all -- --check
 nix develop --command npm run check:rust
 nix develop --command npm run test:unit
+nix develop --command npm run build:fixtures
 nix develop --command npm run check:ts
 nix develop --command npm run build
 nix develop --command npm run test:browser
@@ -86,6 +87,10 @@ nix develop --command npm run test:browser:dev
 `npm run test:browser` builds the application before Playwright starts and stops
 its preview server. `npm run test:browser:dev` independently starts and stops
 the development server. Both use headless Chromium and run serially.
+
+`npm run test:unit` and `npm run test:browser` regenerate deterministic synthetic
+fixtures in `build/fixtures/` before they run tests. Use
+`nix develop --command npm run build:fixtures` to regenerate them directly.
 
 To use an installed Chromium outside the Nix shell, provide an absolute path:
 
@@ -105,6 +110,26 @@ Application source is in `app/`, Rust crates are in `crates/`, and tests are in
 `tests/`. Cargo, generated WebAssembly bindings, Vite caches, web output, and
 browser-test output go below `build/`. Dependencies go in `node_modules/`.
 Git ignores these generated and installed paths.
+
+`build/fixtures/` holds generated synthetic fixtures and golden files. Git
+ignores this directory and its contents.
+
+Inspect a caller-supplied local video manually with:
+
+```sh
+npm run inspect:real-wall -- --input <ignored-video-path> --metadata <ignored-metadata-path>
+```
+
+Both paths must resolve inside this repository, be ignored by Git, be untracked,
+and not be symbolic links. The command verifies read access and container
+metadata: path, byte size, format, dimensions, duration, and SHA-256. It writes
+only one local JSON metadata file atomically. It creates no derived media,
+downloads nothing, and never bundles video into `build/web/`. It does not test
+decoding or suitability for reconstruction or mapping stages. The reported
+duration is the container `mvhd` duration. Edit-list composition is not applied.
+
+Multiple routes and the absence of people are unverified user reports. Testing
+permission or the absence of people never establishes distribution permission.
 
 `docs/dependencies.md` explains delivered and build-only dependencies and their
 licence and notice obligations.

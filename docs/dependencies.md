@@ -32,6 +32,10 @@ The `protocol_vectors` binary in `crates/analysis/src/bin/protocol_vectors.rs`
 is a native build and test tool that writes canonical JSON golden files. It is
 not linked into WASM and produces no files in `build/web/`.
 
+The `fixture_vectors` binary is likewise a native build and test tool that
+muxes synthetic MP4 test fixtures into `build/fixtures/` and is not linked
+into WASM.
+
 ### Provenance of sysroot and binding code
 
 Crates such as `serde` and `serde_json` come from crates.io archives. The Rust
@@ -53,23 +57,26 @@ by `npm run build`) with the pinned Nix toolchain, Cargo release profile
 
 | `build/web/` artifact file | Bytes |
 | --- | ---: |
-| `analysis_bg.wasm` | 299120 |
+| `analysis_bg.wasm` | 298916 |
 | `analysis_bg.wasm.d.ts` | 693 |
-| `analysis.d.ts` | 1814 |
-| `analysis.js` | 8528 |
+| `analysis.d.ts` | 2333 |
+| `analysis.js` | 9031 |
 | `index.html` | 650 |
-| `assets/main-BK_0e3gJ.js` | 31674 |
-| `assets/worker-CnFt7lf-.js` | 3561 |
-| Complete `build/web/` file set | 346040 |
+| `.vite/manifest.json` | 540 |
+| `assets/main-C1keVrCU.js` | 52 |
+| `assets/main-DLgrvtMj.js` | 31122 |
+| `assets/worker-C6nlEgZL.js` | 3521 |
+| Complete `build/web/` file set | 346858 |
 
 `build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
 `analysis.d.ts` and `analysis.js`, which are copied unchanged into
 `build/web/`. The complete `build/web/` output consists of those four files,
-`index.html` and the two hashed JavaScript assets listed above. The WASM
+`index.html`, `.vite/manifest.json`, and the three hashed JavaScript assets
+listed above. The WASM
 binary contains the domain model, canonical JSON protocol and serialization
 codec together with Rust standard library and `wasm-bindgen` runtime code.
 The `analysis_bg.wasm` SHA-256 is
-`6c44efc9c9c5b29f5387913408deadaedac99ca6c12814dc79977a26c6643ebc`.
+`62e40f5b60728f261f33e39d590fd440977de70ae77529dc63540e606356ab4c`.
 
 The values above are raw uncompressed file sizes.
 

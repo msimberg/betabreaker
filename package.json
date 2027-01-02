@@ -6,17 +6,19 @@
   "scripts": {
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync(new URL('./build/', import.meta.url), { recursive: true, force: true });\"",
     "build:protocol": "cargo run --package analysis --bin protocol_vectors --locked --target-dir build/cargo -- build/protocol-vectors",
+    "build:fixtures": "node scripts/build-fixtures.mjs build/fixtures",
     "build:wasm": "cargo build --package analysis-wasm --release --target wasm32-unknown-unknown --locked --target-dir build/cargo && wasm-bindgen build/cargo/wasm32-unknown-unknown/release/analysis_wasm.wasm --target web --out-dir build/wasm --out-name analysis",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked --target-dir build/cargo -- -D warnings && cargo test --workspace --locked --target-dir build/cargo",
     "check:ts": "npm run build:wasm && tsc -p app/tsconfig.json",
-    "test:unit": "npm run build:protocol && node --test tests/unit/*.test.mjs",
+    "test:unit": "npm run build:protocol && npm run build:fixtures && node --test tests/unit/*.test.mjs",
     "build": "npm run build:protocol && npm run build:wasm && vite build",
-    "test:browser": "npm run build && playwright test --config=playwright.config.mjs",
+    "test:browser": "npm run build && npm run build:fixtures && playwright test --config=playwright.config.mjs",
     "test:browser:dev": "playwright test --config=playwright.dev.config.mjs",
     "check": "npm run clean && npm run check:steps",
     "check:steps": "npm run check:rust && npm run test:unit && npm run check:ts && npm run test:browser && npm run test:browser:dev",
     "dev": "npm run build:wasm && vite --host 127.0.0.1 --port 5173 --strictPort",
-    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort"
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "inspect:real-wall": "node scripts/inspect-real-wall.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
