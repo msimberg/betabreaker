@@ -49,37 +49,6 @@ matching upstream source trees are:
 - `dlmalloc` (`dlmalloc-rs`): <https://github.com/alexcrichton/dlmalloc-rs/tree/f2c9f2b0c356e173b34c902f74641b8b3aeffb22>
 - `wasm-bindgen` bindings and runtime: <https://github.com/rustwasm/wasm-bindgen>
 
-## Measured delivered sizes
-
-These byte counts come from a clean release build (`npm run clean` followed
-by `npm run build`) with the pinned Nix toolchain, Cargo release profile
-(`panic = "abort"`) and `--locked --target wasm32-unknown-unknown`.
-
-| `build/web/` artifact file | Bytes |
-| --- | ---: |
-| `analysis_bg.wasm` | 298916 |
-| `analysis_bg.wasm.d.ts` | 693 |
-| `analysis.d.ts` | 2333 |
-| `analysis.js` | 9031 |
-| `index.html` | 650 |
-| `.vite/manifest.json` | 540 |
-| `assets/main-C1keVrCU.js` | 52 |
-| `assets/main-DLgrvtMj.js` | 31122 |
-| `assets/worker-C6nlEgZL.js` | 3521 |
-| Complete `build/web/` file set | 346858 |
-
-`build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
-`analysis.d.ts` and `analysis.js`, which are copied unchanged into
-`build/web/`. The complete `build/web/` output consists of those four files,
-`index.html`, `.vite/manifest.json`, and the three hashed JavaScript assets
-listed above. The WASM
-binary contains the domain model, canonical JSON protocol and serialization
-codec together with Rust standard library and `wasm-bindgen` runtime code.
-The `analysis_bg.wasm` SHA-256 is
-`62e40f5b60728f261f33e39d590fd440977de70ae77529dc63540e606356ab4c`.
-
-The values above are raw uncompressed file sizes.
-
 ## Build-only Rust macro packages
 
 Procedural macro crates run on the host during compilation. Cargo dependency
