@@ -13,6 +13,11 @@
       <p id="error" role="alert"></p>
       <button id="create" type="button" disabled>Create session</button>
       <button id="dispose" type="button" disabled>Dispose session</button>
+      <label for="video-file">Video file</label>
+      <input id="video-file" type="file" accept="video/*" disabled>
+      <video id="video-preview" muted playsinline preload="auto"></video>
+      <p id="video-status" data-video-state="idle">No video selected</p>
+      <pre id="video-metadata"></pre>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

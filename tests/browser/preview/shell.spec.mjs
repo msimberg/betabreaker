@@ -104,6 +104,7 @@ test("contains no analysis-result fields", async ({ page }) => {
   await expect(page.locator("#status")).toHaveText("Ready");
   await expect(page.locator("main")).not.toContainText(/frame|geometry|route|beta/i);
   await expect(page.locator('[id*="frame"], [id*="wall"], [id*="route"], [id*="beta"]')).toHaveCount(0);
+  await expect(page.locator("#video-metadata")).toHaveText("");
 });
 
 test("a real WASM request failure uses only initialization failure", async ({ page }) => {

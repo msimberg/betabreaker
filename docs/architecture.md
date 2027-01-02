@@ -5,8 +5,10 @@
 The application is a browser shell for one mutable analysis session. The
 session holds six revisioned declaration outputs: evidence, orientation,
 gravity, nominal scale, body profile, and route boundaries. These outputs
-record caller-declared inputs and source/frame/observation metadata. There are
-no captured pixels, reconstructed scenes, routes, hold detections, or plans.
+record caller-declared inputs and source/frame/observation metadata. The Rust
+session contains no captured pixels, reconstructed scenes, routes, hold
+detections, or plans. Canonical decoded pixels remain in the browser input
+adapter.
 
 `crates/analysis` owns all mutable session state, validation, revisions,
 retention, and the canonical JSON protocol. Each output is an immutable
@@ -21,6 +23,23 @@ version or release error instead of retained history.
 The entry module exports this client for the page and browser tests. The DOM
 shows initialization state and the current session ID. It changes that ID only
 after a complete accepted response.
+
+`app/src/video-input.ts` owns local file decoding behind one browser input
+adapter. It uses a blob object URL and an HTML video element, then draws each
+native frame to a canvas. A canonical frame contains display-oriented, tightly
+packed RGBA8 pixels in top-to-bottom row order. It records display dimensions,
+byte stride in bytes, coded source dimensions, rotation, forced alpha 255,
+signed integer-microsecond timestamps, and source-qualified sequences. Camera
+metadata is explicitly unavailable. Native frames and pixel handles have
+explicit close contracts. Object URLs stay local and are revoked on failure,
+replacement, or close.
+
+`app/src/main.ts` presents the selected video and decoded metadata. It creates
+or replaces a session, declares one `recorded-video` source, and declares the
+first decoded frame as the selected inspection frame. Codec behavior, media
+element behavior, and canonical pixels stay outside the Rust domain. The Rust
+session retains evidence metadata only. No video bytes go to the worker or a
+server.
 
 `app/src/analysis-client.ts` owns the worker listeners, startup promise,
 monotonic request IDs, pending operations, and one authoritative cached
@@ -136,6 +155,12 @@ Vite `publicDir` and `build/web/`.
 `app/src/main.ts` and `app/src/worker.ts` do not import them. Preview tests bundle
 them in memory and use isolated WASM owners.
 
+Vite bundles `app/src/video-input.ts` into the main browser asset. It adds no
+worker or npm dependency. Preview tests compile `app/src/protocol.ts` and
+`app/src/video-input.ts` with `tsc` into a temporary directory below `build/`,
+serve the emitted modules in memory, and remove the temporary directory.
+Generated MP4 fixtures stay outside public assets.
+
 Manual `npm run inspect:real-wall` reads caller-supplied ignored local video and
 metadata paths. It checks bounded MP4 container slices and a streaming SHA-256
 digest, then writes one ignored JSON metadata file atomically. It creates no
@@ -143,10 +168,11 @@ derived media and makes no decoding or suitability claim.
 
 ## Current limitations
 
-Only local desktop Chromium is tested. The application session has declaration
-outputs and evidence metadata only; it has no runtime media decoding, pixels,
-reconstruction, GPU execution, inference, planner, persistence, native host, or
-analysis result.
+Only local desktop Chromium is tested. The Rust application session has
+declaration outputs and evidence metadata only. Browser-side decoding does not
+provide reconstruction, GPU execution, inference, planning, persistence, a
+native host, or analysis results.
+
 Count limits and the request byte cap are design bounds, not measured workload
 or performance claims.
 

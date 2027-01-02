@@ -72,15 +72,26 @@ real WASM transport.
 
 ## Worker-shell host
 
-The current browser page that exposes only worker readiness, session creation
-and disposal, and truthful error state. It presents no fabricated frame, wall,
-route, or beta-plan result.
+The current browser page exposes worker readiness, session creation and
+disposal, local video selection, and truthful error state. It presents a
+selected local video and its decoded frame metadata. It presents no fabricated
+wall, route, or beta-plan result.
 
 ## Synthetic fixture
 
 Explicit caller-supplied test input regenerated deterministically under
 `build/fixtures/`. Sources from planning fixtures use source kind `synthetic` and
 are never supplied automatically to an `Analysis session`.
+
+## Canonical frame
+
+A display-oriented decoded image with tightly packed `rgba8` pixels in
+top-to-bottom row order, explicit dimensions and byte stride, and alpha forced
+to 255. The browser adapter also records coded source dimensions, normalization
+settings, a signed integer-microsecond timestamp, and a source-qualified
+sequence. Camera metadata is explicitly unavailable. This differs from a
+`Literal RGBA fixture`, which is an uncompressed test input rather than a
+decoded display image.
 
 ## Colour-panel video fixture
 

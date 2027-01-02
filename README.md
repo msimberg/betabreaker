@@ -12,7 +12,9 @@ bounded four-limb quasi-static beta plans.
 
 The current implementation is a browser shell with one Rust analysis owner
 compiled to WebAssembly (WASM) in a dedicated Web Worker. It creates and
-disposes empty analysis sessions. Video analysis is not implemented yet.
+disposes analysis sessions, decodes a selected local video into canonical
+display frames, and shows the video and decoded frame metadata. Reconstruction
+and route analysis are not implemented yet.
 
 ## Documentation
 

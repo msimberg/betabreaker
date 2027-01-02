@@ -61,12 +61,12 @@ by `npm run build`) with the pinned Nix toolchain, Cargo release profile
 | `analysis_bg.wasm.d.ts` | 693 |
 | `analysis.d.ts` | 2333 |
 | `analysis.js` | 9031 |
-| `index.html` | 650 |
+| `index.html` | 952 |
 | `.vite/manifest.json` | 540 |
-| `assets/main-C1keVrCU.js` | 52 |
-| `assets/main-DLgrvtMj.js` | 31122 |
+| `assets/main-73ExEkOV.js` | 52 |
+| `assets/main-DitKJ197.js` | 45218 |
 | `assets/worker-C6nlEgZL.js` | 3521 |
-| Complete `build/web/` file set | 346858 |
+| Complete `build/web/` file set | 361256 |
 
 `build/wasm/` supplies `analysis_bg.wasm`, `analysis_bg.wasm.d.ts`,
 `analysis.d.ts` and `analysis.js`, which are copied unchanged into
