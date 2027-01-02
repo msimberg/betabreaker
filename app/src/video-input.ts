@@ -14,6 +14,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_INPUT_BYTES = 268_435_456;
 const DEFAULT_MAX_DIMENSION = 8192;
 const INITIAL_SEEK_SECONDS = 0.000001;
+const INITIAL_SEEK_US = 1;
+const EPSILON_US = 1_000;
+const MAX_STALL_SEEKS = 32;
 const MAX_NAME_BYTES = 256;
 const FALLBACK_NAME = "local-video";
 
@@ -21,14 +24,15 @@ type RotationDegrees = 0 | 90 | 180 | 270;
 type Dimensions = { width: number; height: number };
 type WaitPhase = "metadata" | "load" | "read";
 
-/** Identifies media, timestamp, pixel-lifetime, close, and concurrency failures. */
+/** Identifies media, timestamp, pixel-lifetime, close, concurrency, and repeat-read failures. */
 export type VideoInputErrorCode =
   | "unsupported-media"
   | "decode-failed"
   | "invalid-timestamp"
   | "pixel-handle-closed"
   | "closed"
-  | "busy";
+  | "busy"
+  | "already-read";
 
 /**
  * Configures wait time in milliseconds, input size in bytes, and maximum dimension
@@ -51,13 +55,19 @@ export type VideoInputEnv = {
 
 /**
  * Describes media operations for the decoder and test doubles. Time values and
- * seek targets are seconds. Media waits reject on errors or timeouts.
+ * seek targets are seconds. Media waits reject on errors or timeouts. Set
+ * `timeSeek` to true when `seek` positions by timeline time (HTML video element)
+ * so a capture at or below the last delivered timestamp after a forward seek
+ * is a replay of an already-presented position. Omit `timeSeek` or set false
+ * for frame-stepping test doubles that return distinct source positions per
+ * seek. `duration` is media duration in seconds.
  */
 export type MediaVideo = {
   readonly readyState: number;
   readonly duration: number;
   readonly error: { code: number } | null;
   currentTime: number;
+  readonly timeSeek?: boolean;
   waitLoadedMetadata(): Promise<void>;
   waitLoadedData(): Promise<void>;
   seek(targetSeconds: number): Promise<void>;
@@ -67,7 +77,7 @@ export type MediaVideo = {
 
 /**
  * Describes one native frame. Timestamps are safe integers within signed-i64 microseconds.
- * Durations are positive safe integers in microseconds or null. Dimensions are pixels.
+ * Durations are nominal interval hints in microseconds or null and never cause rejection. Dimensions are pixels.
  * `extractPixels` returns display-sized RGBA bytes. `close` releases the frame.
  */
 export type NativeVideoFrame = {
@@ -106,8 +116,10 @@ export type CanonicalFrame = {
 };
 
 /**
- * Describes loaded media. Duration is a canonical positive microsecond decimal.
- * Source dimensions are coded. Display dimensions include native rotation.
+ * Describes loaded media. Duration is a canonical positive integer microsecond
+ * decimal rounded to the nearest microsecond from the media duration in seconds
+ * (`Math.round(seconds * 1_000_000)`, ties toward +Infinity). Source dimensions
+ * are coded and unrotated. Display dimensions include native rotation.
  */
 export type LoadedLocalVideo = {
   kind: "recorded-video";
@@ -131,9 +143,9 @@ export type VideoDrainResult =
   };
 
 /**
- * Reports a media, concurrency, or pixel-lifetime failure.
+ * Reports a media, concurrency, repeat-read, or pixel-lifetime failure.
  * `decodedFrames` counts resolved consumer calls for the failing drain. Load
- * failures, pixel-handle reads, concurrency rejections, and closed calls use zero.
+ * failures, pixel-handle reads, concurrency or repeat-read rejections, and closed calls use zero.
  */
 export class VideoInputError extends Error {
   readonly code: VideoInputErrorCode;
@@ -187,12 +199,13 @@ type ActiveVideo = {
   loaded: LoadedLocalVideo;
   durationUs: number;
   sourceSequence: bigint;
+  readStarted: boolean;
 };
 
 type CapturedCanonical = {
   canonical: CanonicalFrame;
   timestamp: number;
-  duration: number;
+  durationHint: number | null;
 };
 
 class ConsumerFailure extends Error {
@@ -233,6 +246,8 @@ export class VideoInput {
    * failure leaves the prior video unchanged, cleans the new URL and media element,
    * and rejects with `VideoInputError`. `close()` during the call rejects `closed`
    * after cleanup. Invalid argument types throw `TypeError` before media work.
+   * A successful load resets the per-load source sequence to "1" and allows one
+   * new `readFrames` drain on the new active video.
    */
   async loadFile(file: File): Promise<LoadedLocalVideo> {
     if (typeof File === "undefined" || !(file instanceof File)) {
@@ -273,7 +288,6 @@ export class VideoInput {
       try {
         this.throwForMediaError(video, "load", 0);
         canonicalTimestamp(native.timestamp, 0);
-        validateFrameDuration(native.duration, 0);
         durationUs = validateVideoDuration(video.duration, 0);
         const sourceDimensions = validateDimensions(
           native.codedWidth,
@@ -307,7 +321,7 @@ export class VideoInput {
         this.env.revokeObjectURL(prior.url);
         prior.video.release();
       }
-      this.active = { video, url, loaded, durationUs, sourceSequence: 1n };
+      this.active = { video, url, loaded, durationUs, sourceSequence: 1n, readStarted: false };
       return loaded;
     } catch (error) {
       if (video !== null) {
@@ -323,12 +337,24 @@ export class VideoInput {
   }
 
   /**
-   * Decodes the active video in source order and calls `consume` for each frame.
-   * Source sequences are positive decimal ordinals independent of signed-i64
-   * microsecond timestamps. The adapter closes each native frame after extraction
-   * and each pixel handle after `consume` settles. A resolved `stop` call is counted
-   * and returns `consumer-stop`; a thrown consumer value propagates unchanged.
-   * Media failures reject with `VideoInputError` and the successful-consume count.
+   * Decodes one pass over the active video in source order and calls `consume` for
+   * each emitted frame. A load supports one `readFrames` drain: after a drain has
+   * started and settled, another `readFrames` call on an open adapter rejects with
+   * `VideoInputError` code `already-read` and `decodedFrames` 0 for any `sourceId`.
+   * A concurrent call while a drain or load is active rejects with `busy` and
+   * `decodedFrames` 0. A closed adapter retains the `closed` error precedence.
+   * Source sequences start at `"1"` per `loadFile` and increase by one per emitted
+   * frame, independent of signed-i64 microsecond timestamps. When `MediaVideo`
+   * `timeSeek` is true, a seek capture with timestamp at or below the last
+   * delivered timestamp is skipped without `consume` until media duration is
+   * reached, so timestamps alone never suppress scripted repeated timestamps on
+   * handles with `timeSeek` false. `NativeVideoFrame` durations are optional step
+   * hints only and never reject frames. The adapter closes each native frame after
+   * capture and before `consume` (or after capture when skipped), and closes each
+   * pixel handle after `consume` settles or before a pre-consume stall rejection.
+   * A resolved `stop` call is counted and returns `consumer-stop`; a thrown
+   * consumer value propagates unchanged. Media failures reject with
+   * `VideoInputError` and the successful-consume count.
    */
   async readFrames(
     sourceId: string,
@@ -345,6 +371,10 @@ export class VideoInput {
     if (active === null) {
       throw new VideoInputError("unsupported-media", 0);
     }
+    if (active.readStarted) {
+      throw new VideoInputError("already-read", 0);
+    }
+    active.readStarted = true;
     this.busy = true;
     let decodedFrames = 0;
     const incomplete = (reason: "consumer-stop" | "adapter-closed"): VideoDrainResult => ({
@@ -353,6 +383,7 @@ export class VideoInput {
       reason,
     });
     try {
+      let targetUs = INITIAL_SEEK_US;
       if (!await this.waitForMedia(
         active.video,
         active.video.seek(INITIAL_SEEK_SECONDS),
@@ -361,14 +392,52 @@ export class VideoInput {
       )) {
         return incomplete("adapter-closed");
       }
-      let previousTarget = INITIAL_SEEK_SECONDS;
-      let stalledTargets = 0;
+      let lastDeliveredTimestamp: number | null = null;
+      let stalledSeeks = 0;
+      let stepUs = EPSILON_US;
       while (true) {
         if (this.closed) {
           return incomplete("adapter-closed");
         }
         this.throwForMediaError(active.video, "read", decodedFrames);
-        const captured = this.captureCanonical(active, sourceId, decodedFrames);
+        const captured = this.captureCanonical(
+          active,
+          sourceId,
+          decodedFrames,
+          lastDeliveredTimestamp,
+        );
+        if (captured === null) {
+          if (targetUs >= active.durationUs) {
+            return { status: "complete", decodedFrames };
+          }
+          stalledSeeks += 1;
+          if (stalledSeeks >= MAX_STALL_SEEKS) {
+            throw new VideoInputError("decode-failed", decodedFrames);
+          }
+          const nextTargetUs = Math.min(active.durationUs, targetUs + stepUs);
+          stepUs = Math.min(stepUs * 2, active.durationUs);
+          if (!await this.waitForMedia(
+            active.video,
+            active.video.seek(nextTargetUs / 1_000_000),
+            "read",
+            decodedFrames,
+          )) {
+            return incomplete("adapter-closed");
+          }
+          targetUs = nextTargetUs;
+          continue;
+        }
+        if (active.video.timeSeek === true) {
+          stalledSeeks = 0;
+        } else if (lastDeliveredTimestamp !== null && captured.timestamp <= lastDeliveredTimestamp) {
+          stalledSeeks += 1;
+          if (stalledSeeks >= MAX_STALL_SEEKS) {
+            captured.canonical.pixels.close();
+            throw new VideoInputError("decode-failed", decodedFrames);
+          }
+        } else {
+          stalledSeeks = 0;
+        }
         if (this.closed) {
           captured.canonical.pixels.close();
           return incomplete("adapter-closed");
@@ -382,6 +451,9 @@ export class VideoInput {
           captured.canonical.pixels.close();
         }
         decodedFrames += 1;
+        lastDeliveredTimestamp = lastDeliveredTimestamp === null
+          ? captured.timestamp
+          : Math.max(lastDeliveredTimestamp, captured.timestamp);
         this.throwForMediaError(active.video, "read", decodedFrames);
         if (this.closed) {
           return incomplete("adapter-closed");
@@ -389,28 +461,35 @@ export class VideoInput {
         if (decision === "stop") {
           return incomplete("consumer-stop");
         }
-        const frameEnd = captured.timestamp + captured.duration;
-        if (frameEnd >= active.durationUs) {
-          return { status: "complete", decodedFrames };
-        }
-        const nextTarget = (frameEnd + 1) / 1_000_000;
-        if (nextTarget <= previousTarget) {
-          stalledTargets += 1;
+        const durationHint = captured.durationHint;
+        let nextTargetUs: number;
+        if (active.video.timeSeek === true) {
+          if (targetUs >= active.durationUs) {
+            return { status: "complete", decodedFrames };
+          }
+          stepUs = EPSILON_US;
+          const hintTargetUs = durationHint !== null
+            ? captured.timestamp + durationHint + 1
+            : targetUs + EPSILON_US;
+          nextTargetUs = Math.min(active.durationUs, Math.max(targetUs + EPSILON_US, hintTargetUs));
         } else {
-          stalledTargets = 0;
+          if (durationHint !== null && captured.timestamp + durationHint >= active.durationUs) {
+            return { status: "complete", decodedFrames };
+          }
+          const hintTargetUs = durationHint !== null
+            ? captured.timestamp + durationHint + 1
+            : targetUs + EPSILON_US;
+          nextTargetUs = Math.max(targetUs + EPSILON_US, hintTargetUs);
         }
-        if (stalledTargets >= 3) {
-          throw new VideoInputError("decode-failed", decodedFrames);
-        }
-        previousTarget = nextTarget;
         if (!await this.waitForMedia(
           active.video,
-          active.video.seek(nextTarget),
+          active.video.seek(nextTargetUs / 1_000_000),
           "read",
           decodedFrames,
         )) {
           return incomplete("adapter-closed");
         }
+        targetUs = nextTargetUs;
       }
     } catch (error) {
       if (error instanceof ConsumerFailure) {
@@ -555,12 +634,14 @@ export class VideoInput {
     active: ActiveVideo,
     sourceId: string,
     decodedFrames: number,
-  ): CapturedCanonical {
+    lastDeliveredTimestamp: number | null,
+  ): CapturedCanonical | null {
     const native = active.video.captureFrame();
     try {
       this.throwForMediaError(active.video, "read", decodedFrames);
-      const timestampText = canonicalTimestamp(native.timestamp, decodedFrames);
-      const duration = validateFrameDuration(native.duration, decodedFrames);
+      const timestamp = native.timestamp;
+      const timestampText = canonicalTimestamp(timestamp, decodedFrames);
+      const durationHint = frameDurationHint(native.duration);
       const displayDimensions = validateDimensions(
         native.displayWidth,
         native.displayHeight,
@@ -584,6 +665,13 @@ export class VideoInput {
         displayDimensions.height,
         decodedFrames,
       );
+      if (
+        active.video.timeSeek === true
+        && lastDeliveredTimestamp !== null
+        && timestamp <= lastDeliveredTimestamp
+      ) {
+        return null;
+      }
       const pixels = native.extractPixels();
       if (pixels.byteLength !== expectedBytes) {
         throw new VideoInputError("decode-failed", decodedFrames);
@@ -615,7 +703,7 @@ export class VideoInput {
         camera: { status: "unavailable" },
         pixels: new CanonicalPixelHandle(pixels),
       };
-      return { canonical, timestamp: native.timestamp, duration };
+      return { canonical, timestamp, durationHint };
     } finally {
       native.close();
     }
@@ -651,11 +739,8 @@ function canonicalTimestamp(timestamp: number, decodedFrames: number): string {
   return value.toString();
 }
 
-function validateFrameDuration(duration: number | null, decodedFrames: number): number {
-  if (duration === null || !Number.isSafeInteger(duration) || duration <= 0) {
-    throw new VideoInputError("unsupported-media", decodedFrames);
-  }
-  return duration;
+function frameDurationHint(duration: number | null): number | null {
+  return duration !== null && Number.isSafeInteger(duration) && duration > 0 ? duration : null;
 }
 
 function validateVideoDuration(duration: number, decodedFrames: number): number {
@@ -755,6 +840,7 @@ class BrowserNativeFrame implements NativeVideoFrame {
 }
 
 class BrowserMedia implements MediaVideo {
+  readonly timeSeek = true;
   private readonly video: HTMLVideoElement;
   private readonly timeoutMs: number;
   private readonly maxDimension: number;
@@ -801,6 +887,7 @@ class BrowserMedia implements MediaVideo {
 
   async seek(targetSeconds: number): Promise<void> {
     const sought = this.waitForEvent("seeked", null);
+    void sought.catch(() => {});
     try {
       this.currentTime = targetSeconds;
     } catch (error) {

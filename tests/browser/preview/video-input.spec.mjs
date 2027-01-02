@@ -42,6 +42,17 @@ try {
 const manifest = JSON.parse(fs.readFileSync(path.join(fixtureRoot, "manifest.json"), "utf8"));
 test.setTimeout(90_000);
 
+// Recorded VP9 WebM bytes (1414 bytes, SHA-256 d1e9681791169b98f393ebe6643d974707a0c5879a361b2f23242e2ca429faf4).
+const VP9_WEBM_BASE64 =
+  "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwEAAAAAAAVWEU2bdLlNu4tTq4QVSalmU6yBbk27i1OrhBZUrmtTrIGTTbuLU6uEH0O2dVOsgdRNu4xTq4QcU7trU6yCBUTsrgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBEiYREDNma" +
+  "TYCGQ2hyb21lV0GGQ2hyb21lFlSua7yuuteBAXPFh6dYUgC5Js6DgQFV7oEBhoVWX1ZQOeCdsIFAuoEwU8CBAVWwkFWxgQFVuYECVbqBDVW7gQEfQ7Z1AQAAAAAABGTngQCgQNeh5IEAAACCSYNCUAPwAvYGOCQcGDoAACBAAGtD//+WRP0HF2aFXW1dQM7O31le47F9Vu4dDRdkfd//18D1Ut/G3k4U1gpBnuK90O6F" +
+  "odslqAQVx6rAC/////zcq/////7DGHR4dEB1oe6m7O6BAaXngkmDQgAD8AL2BjgkHBg6AAAgQABsW///229VmQP4ASRROqJCTJxDmNIEeM2kcD/2Bx7RS1zgZIygraLAv//8SBInZs6qvDWZWzPPLaK6Omhr745rBgyQqJQdzhWxTeKO6FEFh7AyAKDIoaqBACgAhgBAkvChIIAADHAAAHMPW//+01AAAf///83X////" +
+  "/dGpDMWlMAB1oZamlO6BAaWPhgBAkpwoSCAAA3AAAFRw+4EAoLOhlYEAUACGAECSnChJgAADcAAAezHFQHWhlqaU7oEBpY+GAECSnChJgAADcAAAVHD7gSigyKGqgQB5AIYAQJLwoSGAAAxwAABzD1v//siAAAH////FV/////3IHIZi0pgAdaGWppTugQGlj4YAQJKcKEhgAANwAABUcPuBUKCzoZWBAKEAhgBAkpwk" +
+  "R4AAA3AAAHsxxUB1oZamlO6BAaWPhgBAkpwkR4AAA3AAAFRw+4F5oMmhq4EAyQCGAECS8JEbAAAMcAAAcw9b//8VHgAA/////iAX/////hVgQzFpTAB1oZamlO6BAaWPhgBAkpwkRsAAA3AAAFRw+4GhoLOhlYEA8QCGAECSnCBGQAADcAAAezHFQHWhlqaU7oEBpY+GAECSnCBGQAADcAAAVHD7gcmgyaGrgQEZAIYA" +
+  "QJLwgRcAAAxwAABzD1v//0HcAAD////+ddP/////PuCGYtKYAHWhlqaU7oEBpY+GAECSnCBFwAADcAAAVHD7gfGgtKGVgQFBAIYAQJKcIEVAAANwAAB7McVAdaGWppTugQGlj4YAQJKcIEVAAANwAABUcPuCARmgyqGrgQFqAIYAQJLwgROAAAxwAABzD1v//2WmAAB/////XeX/////sK6QzFpTAHWhlqaU7oEBpY+G" +
+  "AECSnCBE4AADcAAAVHD7ggFBoLShlYEBkgCGAECSnBxEYAADcAAAezHFQHWhlqaU7oEBpY+GAECSnBxEYAADcAAAVHD7ggFqoMuhrIEBugCGAECS8HEQAAAMcAAAcw9b//983wAAP////7+Df////+5DwhmLSmAAdaGWppTugQGlj4YAQJKcHEQAAANwAABUcPuCAZKgtKGVgQHiAIYAwJKcFEEAAANwAAB7McVAdaGW" +
+  "ppTugQGlj4YAwJKcFEEAAANwAABUcPuCAbqgy6GsgQILAIYAQJLwcQ6AAAxwAABzD1v//4LmgAA/////xOl/////7p6ZDMWlMAB1oZamlO6BAaWPhgBAkpwcQ6AAA3AAAFRw+4IB4qC0oZWBAjMAhgBAkpwYQ0AAA3AAAHsxxUB1oZamlO6BAaWPhgBAkpwYQ0AAA3AAAFRw+4ICCxxTu2uNu4uzgQC3hveBAfGB1A==";
+
 async function registerModuleRoutes(page) {
   await page.route("**/__video_input_modules__/protocol.js", (route) => route.fulfill({
     status: 200,
@@ -1411,4 +1422,904 @@ test("real file input loads replaces and disposes a local video", async ({ page 
       && url.pathname.toLowerCase().endsWith(".mp4");
   });
   assert.deepEqual(networkVideoRequests, []);
+});
+
+test("VP9 WebM with nominal frame durations drains each source timestamp once to completion", async ({ page }) => {
+  await openPage(page);
+  const webmBytes = Buffer.from(VP9_WEBM_BASE64, "base64");
+  assert.equal(webmBytes.byteLength, 1414);
+  const result = await page.evaluate(async (base64) => {
+    const { VideoInput, VideoInputError } = await import("/__video_input_modules__/video-input.js");
+    const created = [];
+    const revoked = [];
+    const adapter = new VideoInput({
+      timeoutMs: 5000,
+      env: {
+        createObjectURL(bytes, type) {
+          const url = URL.createObjectURL(new Blob([bytes], { type }));
+          created.push({ url, type });
+          return url;
+        },
+        revokeObjectURL(url) {
+          revoked.push(url);
+          URL.revokeObjectURL(url);
+        },
+      },
+    });
+    const handles = [];
+    try {
+      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      const loaded = await adapter.loadFile(new File([bytes], "rec.webm", { type: "video/webm" }));
+      const frames = [];
+      const drain = await adapter.readFrames("1", (frame) => {
+        const pixels = frame.pixels.readPixels();
+        handles.push(frame.pixels);
+        const expected = frames.length % 2 === 0 ? [0, 129, 0] : [254, 0, 0];
+        let alpha255 = true;
+        let maxRgbError = 0;
+        for (let index = 0; index < pixels.length; index += 4) {
+          if (pixels[index + 3] !== 255) alpha255 = false;
+          for (let channel = 0; channel < 3; channel += 1) {
+            maxRgbError = Math.max(maxRgbError, Math.abs(pixels[index + channel] - expected[channel]));
+          }
+        }
+        frames.push({
+          seq: frame.frame.frameId.sourceSequence,
+          timestampMicroseconds: frame.frame.timestampMicroseconds,
+          width: frame.frame.width,
+          height: frame.frame.height,
+          byteStride: frame.byteStride,
+          camera: frame.camera.status,
+          alpha255,
+          maxRgbError,
+        });
+        return "continue";
+      });
+      const readErrors = handles.map((handle) => {
+        try {
+          handle.readPixels();
+          return null;
+        } catch (error) {
+          return {
+            instance: error instanceof VideoInputError,
+            code: error.code,
+            decodedFrames: error.decodedFrames,
+          };
+        }
+      });
+      const revokedBeforeClose = [...revoked];
+      const currentUrl = adapter.currentUrl;
+      adapter.close();
+      return {
+        loaded,
+        drain,
+        frames,
+        handlesClosed: handles.map((handle) => handle.closed),
+        readErrors,
+        created,
+        revokedBeforeClose,
+        revokedAfterClose: [...revoked],
+        currentUrl,
+      };
+    } finally {
+      adapter.close();
+    }
+  }, VP9_WEBM_BASE64);
+
+  assert.deepEqual(result.loaded, {
+    kind: "recorded-video",
+    name: "rec.webm",
+    durationMicroseconds: "563400",
+    sourceDimensions: { width: 128, height: 48 },
+    displayDimensions: { width: 64, height: 48 },
+    rotationDegrees: 0,
+  });
+  assert.deepEqual(result.drain, { status: "complete", decodedFrames: 15 });
+  const timestamps = result.frames.map((frame) => frame.timestampMicroseconds);
+  assert.deepEqual(timestamps, [
+    "0", "40000", "80000", "121000", "161000", "201000", "241000", "281000",
+    "321000", "362000", "402000", "442000", "482000", "523000", "563000",
+  ]);
+  for (let index = 1; index < timestamps.length; index += 1) {
+    assert.ok(BigInt(timestamps[index]) > BigInt(timestamps[index - 1]));
+  }
+  assert.deepEqual(
+    result.frames.map((frame) => frame.seq),
+    Array.from({ length: 15 }, (_, index) => String(index + 1)),
+  );
+  for (const frame of result.frames) {
+    assert.equal(frame.width, 64);
+    assert.equal(frame.height, 48);
+    assert.equal(frame.byteStride, 256);
+    assert.equal(frame.camera, "unavailable");
+    assert.equal(frame.alpha255, true);
+    assert.ok(frame.maxRgbError <= 8);
+  }
+  assert.deepEqual(result.handlesClosed, Array.from({ length: 15 }, () => true));
+  for (const error of result.readErrors) {
+    assert.deepEqual(error, { instance: true, code: "pixel-handle-closed", decodedFrames: 0 });
+  }
+  assert.equal(result.created.length, 1);
+  assert.equal(result.created[0].type, "video/webm");
+  assert.equal(result.currentUrl, result.created[0].url);
+  assert.deepEqual(result.revokedBeforeClose, []);
+  assert.deepEqual(result.revokedAfterClose, [result.created[0].url]);
+});
+
+test("file input loads VP9 WebM to complete with exact selected metadata", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => {
+    requests.push({ method: request.method(), url: request.url() });
+  });
+  await openPage(page);
+  const webmBytes = Buffer.from(VP9_WEBM_BASE64, "base64");
+  await page.locator("#video-file").setInputFiles({
+    name: "rec.webm",
+    mimeType: "video/webm",
+    buffer: webmBytes,
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=15 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  await expect(page.locator("#status")).toHaveText("Session created");
+  assert.match((await page.locator("#video-preview").getAttribute("src")) ?? "", /^blob:/);
+  await expect.poll(() => page.locator("#video-preview").evaluate(
+    (video) => [video.videoWidth, video.videoHeight],
+  )).toEqual([64, 48]);
+  const snapshot = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, entryModuleUrl(page));
+  assert.ok(snapshot);
+  const evidence = evidenceOf(snapshot);
+  assert.deepEqual(evidence.sources, [
+    { sourceId: "1", kind: "recorded-video", name: "rec.webm" },
+  ]);
+  assert.deepEqual(evidence.frames, [{
+    frameId: { sourceId: "1", sourceSequence: "1" },
+    timestampMicroseconds: "0",
+    width: 64,
+    height: 48,
+  }]);
+  expect(page.workers()).toHaveLength(1);
+  assert.ok(requests.length > 0);
+  assert.ok(requests.every((request) => request.method === "GET"));
+  const networkVideoRequests = requests.filter((request) => {
+    const url = new URL(request.url);
+    return (url.protocol === "http:" || url.protocol === "https:")
+      && /\.(mp4|webm)$/i.test(url.pathname);
+  });
+  assert.deepEqual(networkVideoRequests, []);
+});
+
+test("repeat readFrames after early stop is rejected and a fresh load starts source sequences at one", async ({ page }) => {
+  await openPage(page);
+  const bytes = fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")).toString("base64");
+  const result = await page.evaluate(async (input) => {
+    const { analysisClient: client } = await import(input.moduleUrl);
+    const { VideoInput, VideoInputError } = await import("/__video_input_modules__/video-input.js");
+    const evidenceOf = (snapshot) => snapshot.outputs.find(
+      (output) => output.revision.kind === "evidence",
+    ).declaration;
+    const capture = async (promise) => {
+      try {
+        await promise;
+        return null;
+      } catch (error) {
+        return error;
+      }
+    };
+    const errorState = (error) => error instanceof VideoInputError ? {
+      instance: true,
+      code: error.code,
+      decodedFrames: error.decodedFrames,
+    } : { instance: false, value: String(error) };
+    const bytes = Uint8Array.from(atob(input.bytes), (character) => character.charCodeAt(0));
+    const file = new File([bytes], "color-panel-0.mp4", { type: "video/mp4" });
+    const created = await client.createSession();
+    const sessionId = created.snapshot.sessionId;
+    let revision = created.snapshot.sessionRevision;
+    const declaredA = await client.declareSource(sessionId, revision, {
+      kind: "recorded-video",
+      name: "a.mp4",
+    });
+    revision = declaredA.snapshot.sessionRevision;
+    const sourceA = evidenceOf(declaredA.snapshot).sources[0].sourceId;
+    const adapter = new VideoInput({ timeoutMs: 5000 });
+    const handles = [];
+    try {
+      await adapter.loadFile(file);
+      const firstSequences = [];
+      const firstTimestamps = [];
+      const drain1 = await adapter.readFrames(sourceA, async (frame) => {
+        handles.push(frame.pixels);
+        const declared = await client.declareFrame(sessionId, revision, {
+          sourceId: frame.frame.frameId.sourceId,
+          sourceSequence: frame.frame.frameId.sourceSequence,
+          timestampMicroseconds: frame.frame.timestampMicroseconds,
+          width: frame.frame.width,
+          height: frame.frame.height,
+        });
+        revision = declared.snapshot.sessionRevision;
+        firstSequences.push(frame.frame.frameId.sourceSequence);
+        firstTimestamps.push(frame.frame.timestampMicroseconds);
+        return firstSequences.length === 2 ? "stop" : "continue";
+      });
+      const afterFirst = client.currentSession;
+      let repeatCalls = 0;
+      const repeatConsume = () => {
+        repeatCalls += 1;
+        return "continue";
+      };
+      const secondSame = await capture(adapter.readFrames(sourceA, repeatConsume));
+      const secondOther = await capture(adapter.readFrames("20", repeatConsume));
+      const afterRepeats = client.currentSession;
+
+      const declaredB = await client.declareSource(sessionId, revision, {
+        kind: "recorded-video",
+        name: "b.mp4",
+      });
+      revision = declaredB.snapshot.sessionRevision;
+      const sources = evidenceOf(declaredB.snapshot).sources;
+      const sourceB = sources[sources.length - 1].sourceId;
+      await adapter.loadFile(file);
+      const secondSequences = [];
+      const secondTimestamps = [];
+      const drain2 = await adapter.readFrames(sourceB, async (frame) => {
+        handles.push(frame.pixels);
+        const declared = await client.declareFrame(sessionId, revision, {
+          sourceId: frame.frame.frameId.sourceId,
+          sourceSequence: frame.frame.frameId.sourceSequence,
+          timestampMicroseconds: frame.frame.timestampMicroseconds,
+          width: frame.frame.width,
+          height: frame.frame.height,
+        });
+        revision = declared.snapshot.sessionRevision;
+        secondSequences.push(frame.frame.frameId.sourceSequence);
+        secondTimestamps.push(frame.frame.timestampMicroseconds);
+        return "continue";
+      });
+      return {
+        drain1,
+        drain2,
+        firstSequences,
+        firstTimestamps,
+        secondSequences,
+        secondTimestamps,
+        secondSame: errorState(secondSame),
+        secondOther: errorState(secondOther),
+        repeatCalls,
+        afterFirst,
+        afterRepeats,
+        finalSnapshot: client.currentSession,
+        sourceA,
+        sourceB,
+        handlesClosed: handles.map((handle) => handle.closed),
+      };
+    } finally {
+      adapter.close();
+    }
+  }, { bytes, moduleUrl: entryModuleUrl(page) });
+
+  assert.deepEqual(result.drain1, { status: "incomplete", decodedFrames: 2, reason: "consumer-stop" });
+  assert.deepEqual(result.drain2, { status: "complete", decodedFrames: 4 });
+  assert.deepEqual(result.firstSequences, ["1", "2"]);
+  assert.deepEqual(result.firstTimestamps, ["0", "40000"]);
+  assert.deepEqual(result.secondSequences, ["1", "2", "3", "4"]);
+  assert.deepEqual(result.secondTimestamps, ["0", "40000", "90000", "123456"]);
+  assert.deepEqual(result.secondSame, { instance: true, code: "already-read", decodedFrames: 0 });
+  assert.deepEqual(result.secondOther, { instance: true, code: "already-read", decodedFrames: 0 });
+  assert.equal(result.repeatCalls, 0);
+  assert.deepEqual(result.afterRepeats, result.afterFirst);
+  const frames = evidenceOf(result.finalSnapshot).frames.map((frame) => ({
+    sourceId: frame.frameId.sourceId,
+    seq: frame.frameId.sourceSequence,
+    ts: frame.timestampMicroseconds,
+  }));
+  assert.deepEqual(frames, [
+    { sourceId: result.sourceA, seq: "1", ts: "0" },
+    { sourceId: result.sourceA, seq: "2", ts: "40000" },
+    { sourceId: result.sourceB, seq: "1", ts: "0" },
+    { sourceId: result.sourceB, seq: "2", ts: "40000" },
+    { sourceId: result.sourceB, seq: "3", ts: "90000" },
+    { sourceId: result.sourceB, seq: "4", ts: "123456" },
+  ]);
+  const keys = frames.map((frame) => `${frame.sourceId}:${frame.seq}`);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.deepEqual(result.handlesClosed, Array.from({ length: 6 }, () => true));
+});
+
+test("session disposal before video selection allows later video load to complete", async ({ page }) => {
+  await openPage(page);
+  await page.locator("#create").click();
+  await expect(page.locator("#status")).toHaveText("Session created");
+  await page.locator("#dispose").click();
+  await expect(page.locator("#status")).toHaveText("Ready");
+  await expect(page.locator("#session")).toHaveText("No session");
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "idle");
+  await expect(page.locator("#video-file")).toBeEnabled();
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  await expect(page.locator("#status")).toHaveText("Session created");
+  assert.match((await page.locator("#video-preview").getAttribute("src")) ?? "", /^blob:/);
+  await expect.poll(() => page.locator("#video-preview").evaluate(
+    (video) => [video.videoWidth, video.videoHeight],
+  )).toEqual([64, 48]);
+  const snapshot = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, entryModuleUrl(page));
+  assert.ok(snapshot);
+  const evidence = evidenceOf(snapshot);
+  assert.deepEqual(evidence.sources, [
+    { sourceId: "1", kind: "recorded-video", name: "color-panel-0.mp4" },
+  ]);
+  assert.deepEqual(evidence.frames, [{
+    frameId: { sourceId: "1", sourceSequence: "1" },
+    timestampMicroseconds: "0",
+    width: 64,
+    height: 48,
+  }]);
+  expect(page.workers()).toHaveLength(1);
+});
+
+test("video load dispose then new video selection reaches complete", async ({ page }) => {
+  await installUrlObservation(page);
+  await openPage(page);
+  const moduleUrl = entryModuleUrl(page);
+  const readCurrent = () => page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  const firstSnapshot = await readCurrent();
+  assert.ok(firstSnapshot);
+  const firstObservation = await urlObservation(page);
+  const firstUrl = firstObservation.created.find((entry) => entry.type === "video/mp4").url;
+
+  await page.locator("#dispose").click();
+  await expect(page.locator("#status")).toHaveText("Ready");
+  await expect(page.locator("#session")).toHaveText("No session");
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "idle");
+  await expect(page.locator("#video-status")).toHaveText("No video selected");
+  await expect(page.locator("#video-metadata")).toHaveText("");
+  assert.equal(await page.locator("#video-preview").getAttribute("src"), null);
+  const disposedObservation = await urlObservation(page);
+  assert.equal(disposedObservation.revoked.filter((url) => url === firstUrl).length, 1);
+
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-90.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-90.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=48x64 stride=192 camera=unavailable",
+  );
+  await expect.poll(() => page.locator("#video-preview").evaluate(
+    (video) => [video.videoWidth, video.videoHeight],
+  )).toEqual([48, 64]);
+  const secondSnapshot = await readCurrent();
+  assert.ok(secondSnapshot);
+  assert.notEqual(secondSnapshot.sessionId, firstSnapshot.sessionId);
+  await expect(page.locator("#session")).toHaveText(`Session ID: ${secondSnapshot.sessionId}`);
+  const evidence = evidenceOf(secondSnapshot);
+  assert.deepEqual(evidence.sources, [
+    { sourceId: "1", kind: "recorded-video", name: "color-panel-90.mp4" },
+  ]);
+  assert.deepEqual(evidence.frames, [{
+    frameId: { sourceId: "1", sourceSequence: "1" },
+    timestampMicroseconds: "0",
+    width: 48,
+    height: 64,
+  }]);
+  const finalObservation = await urlObservation(page);
+  const created = finalObservation.created.filter((entry) => entry.type === "video/mp4");
+  assert.equal(created.length, 2);
+  assert.equal(finalObservation.revoked.filter((url) => url === firstUrl).length, 1);
+  assert.equal(finalObservation.revoked.includes(created[1].url), false);
+  const readiness = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.readiness;
+  }, moduleUrl);
+  assert.equal(readiness, "ready");
+  expect(page.workers()).toHaveLength(1);
+});
+
+for (const [title, targetSeek] of [
+  ["host close during initial drain seek reports closed video and never complete", 2],
+  ["host close after first selected frame preserves terminal UI and revokes cleanly", 3],
+]) {
+  test(title, async ({ page }) => {
+    await page.addInitScript((seekTarget) => {
+      globalThis.__crashWorkers = [];
+      globalThis.__hiddenSeeks = 0;
+      const OriginalWorker = globalThis.Worker;
+      globalThis.Worker = class extends OriginalWorker {
+        constructor(...args) {
+          super(...args);
+          globalThis.__crashWorkers.push(this);
+        }
+      };
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+      Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+        configurable: true,
+        get() { return descriptor.get.call(this); },
+        set(value) {
+          descriptor.set.call(this, value);
+          if (this.id !== "video-preview") {
+            globalThis.__hiddenSeeks += 1;
+            if (globalThis.__hiddenSeeks === seekTarget) {
+              setTimeout(() => {
+                for (const worker of globalThis.__crashWorkers) {
+                  worker.dispatchEvent(new ErrorEvent("error", { message: "simulated worker crash" }));
+                }
+              }, 0);
+            }
+          }
+        },
+      });
+    }, targetSeek);
+    await installUrlObservation(page);
+    await openPage(page);
+    await page.locator("#video-file").setInputFiles({
+      name: "color-panel-0.mp4",
+      mimeType: "video/mp4",
+      buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+    });
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "fatal-runtime");
+    await expect(page.locator("#status")).toHaveText("Fatal runtime error: simulated worker crash");
+    await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "closed");
+    await expect(page.locator("#video-status")).toHaveText("Video closed");
+    await page.waitForTimeout(200);
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "fatal-runtime");
+    await expect(page.locator("#status")).toHaveText("Fatal runtime error: simulated worker crash");
+    await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "closed");
+    await expect(page.locator("#video-status")).toHaveText("Video closed");
+    await expect(page.locator("#session")).toHaveText("No session");
+    await expect(page.locator("#video-metadata")).toHaveText("");
+    await expect(page.locator("#error")).toHaveText("");
+    assert.equal(await page.locator("#video-preview").getAttribute("src"), null);
+    await expect(page.locator("#create")).toBeDisabled();
+    await expect(page.locator("#dispose")).toBeDisabled();
+    await expect(page.locator("#video-file")).toBeDisabled();
+    const readiness = await page.evaluate(async (url) => {
+      const { analysisClient } = await import(url);
+      return analysisClient.readiness;
+    }, entryModuleUrl(page));
+    assert.equal(readiness, "closed");
+    const observation = await urlObservation(page);
+    const created = observation.created.filter((entry) => entry.type === "video/mp4");
+    assert.equal(created.length, 1);
+    assert.deepEqual(observation.revoked, [created[0].url]);
+  });
+}
+
+test("video file input is disabled during startup and programmatic startup selection stays non-divergent", async ({ page }) => {
+  await installUrlObservation(page);
+  let releaseWasm;
+  const wasmGate = new Promise((resolve) => { releaseWasm = resolve; });
+  await page.route("**/analysis_bg.wasm", async (route) => {
+    await wasmGate;
+    await route.continue();
+  });
+  const bytes = fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4"));
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  try {
+    await expect(page.locator("#status")).toHaveText("Loading");
+    await expect(page.locator("#video-file")).toBeDisabled();
+    await page.locator("#video-file").setInputFiles({
+      name: "color-panel-0.mp4",
+      mimeType: "video/mp4",
+      buffer: bytes,
+    });
+    await page.waitForTimeout(100);
+    const state = await page.evaluate(() => {
+      const input = document.querySelector("#video-file");
+      return {
+        value: input.value,
+        fileCount: input.files.length,
+        videoState: document.querySelector("#video-status").dataset.videoState,
+        videoText: document.querySelector("#video-status").textContent,
+        metadata: document.querySelector("#video-metadata").textContent,
+        previewSrc: document.querySelector("#video-preview").getAttribute("src"),
+        host: document.querySelector("#status").textContent,
+        createdVideoUrls: globalThis.__videoUrlObservation.created.filter(
+          (entry) => entry.type === "video/mp4",
+        ).length,
+      };
+    });
+    assert.deepEqual(state, {
+      value: "",
+      fileCount: 0,
+      videoState: "idle",
+      videoText: "No video selected",
+      metadata: "",
+      previewSrc: null,
+      host: "Loading",
+      createdVideoUrls: 0,
+    });
+  } finally {
+    releaseWasm();
+  }
+  await expect(page.locator("#status")).toHaveText("Ready");
+  await expect(page.locator("#video-file")).toBeEnabled();
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: bytes,
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+});
+
+test("video file input is disabled and non-divergent during pending load and operation", async ({ page }) => {
+  await page.addInitScript(() => {
+    globalThis.__holdWorkerMessages = false;
+    globalThis.__heldWorkerSends = [];
+    const original = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (...args) {
+      if (globalThis.__holdWorkerMessages) {
+        globalThis.__heldWorkerSends.push([this, args]);
+        return;
+      }
+      return original.apply(this, args);
+    };
+    globalThis.__releaseWorkerSends = () => {
+      globalThis.__holdWorkerMessages = false;
+      const held = globalThis.__heldWorkerSends.splice(0);
+      for (const [worker, args] of held) original.apply(worker, args);
+    };
+  });
+  await openPage(page);
+  const firstBytes = fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4"));
+  const secondBytes = fs.readFileSync(path.join(fixtureRoot, "color-panel-90.mp4"));
+  await page.evaluate(() => { globalThis.__holdWorkerMessages = true; });
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: firstBytes,
+  });
+  await expect(page.locator("#video-file")).toBeDisabled();
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "loading");
+  await expect(page.locator("#video-status")).toHaveText("Loading video");
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-90.mp4",
+    mimeType: "video/mp4",
+    buffer: secondBytes,
+  });
+  const midBusy = await page.evaluate(() => {
+    const input = document.querySelector("#video-file");
+    return {
+      disabled: input.disabled,
+      value: input.value,
+      fileCount: input.files.length,
+      videoState: document.querySelector("#video-status").dataset.videoState,
+    };
+  });
+  assert.deepEqual(midBusy, { disabled: true, value: "", fileCount: 0, videoState: "loading" });
+  await page.evaluate(() => globalThis.__releaseWorkerSends());
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  await expect(page.locator("#video-file")).toBeEnabled();
+  const loadedInput = await page.locator("#video-file").evaluate((input) => ({
+    value: input.value,
+    fileCount: input.files.length,
+  }));
+  assert.deepEqual(loadedInput, { value: "", fileCount: 0 });
+  const snapshot = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, entryModuleUrl(page));
+  assert.ok(snapshot);
+  assert.equal(evidenceOf(snapshot).sources[0].name, "color-panel-0.mp4");
+
+  const previewBeforeBlockedSelection = await page.locator("#video-preview").getAttribute("src");
+  await page.evaluate(() => { globalThis.__holdWorkerMessages = true; });
+  await page.locator("#create").evaluate((button) => button.click());
+  await expect(page.locator("#video-file")).toBeDisabled();
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-90.mp4",
+    mimeType: "video/mp4",
+    buffer: secondBytes,
+  });
+  const duringOperation = await page.evaluate(() => {
+    const input = document.querySelector("#video-file");
+    return { value: input.value, fileCount: input.files.length };
+  });
+  assert.deepEqual(duringOperation, { value: "", fileCount: 0 });
+  assert.equal(await page.locator("#video-preview").getAttribute("src"), previewBeforeBlockedSelection);
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await page.evaluate(() => globalThis.__releaseWorkerSends());
+  await expect(page.locator("#create")).toBeEnabled();
+  await expect(page.locator("#video-file")).toBeEnabled();
+});
+
+for (const prior of [false, true]) {
+  test(prior
+    ? "prior complete video followed by mid-drain failure never shows prior video metadata"
+    : "fresh page mid-drain decode failure shows current selected frame metadata and retains evidence", async ({ page }) => {
+    await page.addInitScript(() => {
+      globalThis.__partialArmed = false;
+      globalThis.__partialSeekCount = 0;
+      globalThis.__metadataDuringPartial = [];
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+      Object.defineProperty(HTMLMediaElement.prototype, "currentTime", {
+        configurable: true,
+        get() { return descriptor.get.call(this); },
+        set(value) {
+          if (this.id !== "video-preview" && globalThis.__partialArmed) {
+            globalThis.__partialSeekCount += 1;
+            globalThis.__metadataDuringPartial.push(document.querySelector("#video-metadata").textContent);
+            if (globalThis.__partialSeekCount === 4) {
+              throw new Error("injected decoder failure on later seek");
+            }
+          }
+          descriptor.set.call(this, value);
+        },
+      });
+    });
+    await installUrlObservation(page);
+    await openPage(page);
+    const moduleUrl = entryModuleUrl(page);
+    const readCurrent = () => page.evaluate(async (url) => {
+      const { analysisClient } = await import(url);
+      return analysisClient.currentSession;
+    }, moduleUrl);
+    let priorSnapshot = null;
+    if (prior) {
+      await page.locator("#video-file").setInputFiles({
+        name: "color-panel-90.mp4",
+        mimeType: "video/mp4",
+        buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-90.mp4")),
+      });
+      await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+      await expect(page.locator("#video-metadata")).toHaveText(
+        "decoded=4 selected=1 ts=0 size=48x64 stride=192 camera=unavailable",
+      );
+      priorSnapshot = await readCurrent();
+    }
+    await page.evaluate(() => {
+      globalThis.__partialArmed = true;
+      globalThis.__partialSeekCount = 0;
+      globalThis.__metadataDuringPartial = [];
+    });
+    await page.locator("#video-file").setInputFiles({
+      name: "color-panel-0.mp4",
+      mimeType: "video/mp4",
+      buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+    });
+    await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "error");
+    await expect(page.locator("#video-file")).toBeEnabled();
+    await expect(page.locator("#video-status")).toHaveText("Video input error: VideoInputError: decode-failed");
+    await expect(page.locator("#video-metadata")).toHaveText(
+      "selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+    );
+    if (prior) {
+      await expect(page.locator("#video-metadata")).not.toHaveText(
+        "decoded=4 selected=1 ts=0 size=48x64 stride=192 camera=unavailable",
+      );
+    }
+    await expect(page.locator("#status")).toHaveText("Session created");
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "session");
+    await expect(page.locator("#error")).toHaveText("");
+    const state = await page.evaluate(async (url) => {
+      const { analysisClient } = await import(url);
+      return {
+        current: analysisClient.currentSession,
+        readiness: analysisClient.readiness,
+        metadataDuringPartial: globalThis.__metadataDuringPartial,
+        previewSrc: document.querySelector("#video-preview").getAttribute("src"),
+      };
+    }, moduleUrl);
+    assert.ok(state.current);
+    assert.equal(state.readiness, "ready");
+    assert.ok(state.metadataDuringPartial.length > 0);
+    assert.ok(state.metadataDuringPartial.every((metadata) => metadata === ""));
+    assert.match(state.previewSrc ?? "", /^blob:/);
+    await expect(page.locator("#session")).toHaveText(`Session ID: ${state.current.sessionId}`);
+    if (priorSnapshot !== null) assert.notEqual(state.current.sessionId, priorSnapshot.sessionId);
+    const evidence = evidenceOf(state.current);
+    assert.deepEqual(evidence.sources, [
+      { sourceId: "1", kind: "recorded-video", name: "color-panel-0.mp4" },
+    ]);
+    assert.deepEqual(evidence.frames, [{
+      frameId: { sourceId: "1", sourceSequence: "1" },
+      timestampMicroseconds: "0",
+      width: 64,
+      height: 48,
+    }]);
+    const observation = await urlObservation(page);
+    assert.equal(observation.revoked.includes(state.previewSrc), false);
+    expect(page.workers()).toHaveLength(1);
+  });
+}
+
+test("failed load after complete video clears metadata without touching domain session", async ({ page }) => {
+  await installUrlObservation(page);
+  await openPage(page);
+  const moduleUrl = entryModuleUrl(page);
+  const readCurrent = () => page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  const priorSnapshot = await readCurrent();
+  assert.ok(priorSnapshot);
+  const priorPreviewSrc = await page.locator("#video-preview").getAttribute("src");
+  assert.match(priorPreviewSrc ?? "", /^blob:/);
+
+  await page.locator("#video-file").setInputFiles({
+    name: "garbage.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from("not a video file at all".repeat(10)),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "error");
+  await expect(page.locator("#video-file")).toBeEnabled();
+  await expect(page.locator("#video-status")).toHaveText("Video input error: VideoInputError: unsupported-media");
+  await expect(page.locator("#video-metadata")).toHaveText("");
+  await expect(page.locator("#status")).toHaveText("Session created");
+  assert.deepEqual(await readCurrent(), priorSnapshot);
+  assert.equal(await page.locator("#video-preview").getAttribute("src"), priorPreviewSrc);
+  const observation = await urlObservation(page);
+  assert.equal(observation.revoked.includes(priorPreviewSrc), false);
+
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-90.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-90.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=48x64 stride=192 camera=unavailable",
+  );
+});
+
+test("external session disposal through exported client does not block later video selection or dispose", async ({ page }) => {
+  await openPage(page);
+  const moduleUrl = entryModuleUrl(page);
+  const readCurrent = () => page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  const first = await readCurrent();
+  assert.ok(first);
+  const disposed = await page.evaluate(async (input) => {
+    const { analysisClient } = await import(input.url);
+    await analysisClient.disposeSession(input.sessionId, input.sessionRevision);
+    return analysisClient.currentSession;
+  }, { url: moduleUrl, sessionId: first.sessionId, sessionRevision: first.sessionRevision });
+  assert.equal(disposed, null);
+
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-90.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-90.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-status")).toHaveText("Video loaded");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=48x64 stride=192 camera=unavailable",
+  );
+  await expect(page.locator("#status")).toHaveText("Session created");
+  await expect(page.locator("#error")).toHaveText("");
+  const second = await readCurrent();
+  assert.ok(second);
+  assert.notEqual(second.sessionId, first.sessionId);
+  await expect(page.locator("#session")).toHaveText(`Session ID: ${second.sessionId}`);
+  const evidence = evidenceOf(second);
+  assert.deepEqual(evidence.sources, [
+    { sourceId: "1", kind: "recorded-video", name: "color-panel-90.mp4" },
+  ]);
+  assert.deepEqual(evidence.frames, [{
+    frameId: { sourceId: "1", sourceSequence: "1" },
+    timestampMicroseconds: "0",
+    width: 48,
+    height: 64,
+  }]);
+
+  await page.locator("#dispose").click();
+  await expect(page.locator("#status")).toHaveText("Ready");
+  await expect(page.locator("#session")).toHaveText("No session");
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "idle");
+  await expect(page.locator("#video-status")).toHaveText("No video selected");
+  await expect(page.locator("#video-metadata")).toHaveText("");
+  assert.equal(await readCurrent(), null);
+  const readiness = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.readiness;
+  }, moduleUrl);
+  assert.equal(readiness, "ready");
+  expect(page.workers()).toHaveLength(1);
+});
+
+test("session-mismatch rejection reconciles session UI and later video load succeeds", async ({ page }) => {
+  await openPage(page);
+  const moduleUrl = entryModuleUrl(page);
+  await page.locator("#create").click();
+  await expect(page.locator("#status")).toHaveText("Session created");
+  const replacedId = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    const current = analysisClient.currentSession;
+    const result = await analysisClient.replaceSession(current.sessionId, current.sessionRevision);
+    return result.snapshot.sessionId;
+  }, moduleUrl);
+  await page.locator("#dispose").evaluate((button) => {
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  await expect(page.locator("#error")).toContainText("session-mismatch");
+  const reconciled = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  assert.ok(reconciled);
+  assert.equal(reconciled.sessionId, replacedId);
+  await expect(page.locator("#session")).toHaveText(`Session ID: ${replacedId}`);
+  await expect(page.locator("#status")).toHaveText("Session created");
+  await expect(page.locator("#status")).toHaveAttribute("data-state", "session");
+  await expect(page.locator("#dispose")).toBeEnabled();
+
+  await page.locator("#video-file").setInputFiles({
+    name: "color-panel-0.mp4",
+    mimeType: "video/mp4",
+    buffer: fs.readFileSync(path.join(fixtureRoot, "color-panel-0.mp4")),
+  });
+  await expect(page.locator("#video-status")).toHaveAttribute("data-video-state", "complete");
+  await expect(page.locator("#video-metadata")).toHaveText(
+    "decoded=4 selected=1 ts=0 size=64x48 stride=256 camera=unavailable",
+  );
+  const loaded = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  assert.ok(loaded);
+  await expect(page.locator("#session")).toHaveText(`Session ID: ${loaded.sessionId}`);
+  assert.equal(evidenceOf(loaded).sources[0].name, "color-panel-0.mp4");
+  await page.locator("#dispose").click();
+  await expect(page.locator("#status")).toHaveText("Ready");
+  await expect(page.locator("#session")).toHaveText("No session");
+  const final = await page.evaluate(async (url) => {
+    const { analysisClient } = await import(url);
+    return analysisClient.currentSession;
+  }, moduleUrl);
+  assert.equal(final, null);
 });

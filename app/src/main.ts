@@ -30,7 +30,7 @@ const videoFileInput = requiredElement<HTMLInputElement>("video-file");
 const videoPreview = requiredElement<HTMLVideoElement>("video-preview");
 const videoStatus = requiredElement<HTMLParagraphElement>("video-status");
 const videoMetadata = requiredElement<HTMLPreElement>("video-metadata");
-const videoInput = new VideoInput();
+let videoInput = new VideoInput();
 
 let currentSessionId: string | null = null;
 let currentRevision: string | null = null;
@@ -133,6 +133,7 @@ async function runOperation(operation: () => Promise<void>): Promise<void> {
       return;
     }
     if (error instanceof OperationRejectedError) {
+      syncFromClient();
       errorText.textContent = `${error.code}: ${error.message}`;
     } else if (error instanceof NotReadyError && analysisClient.readiness === "starting") {
       notReadyErrorVisible = true;
@@ -155,33 +156,33 @@ async function runOperation(operation: () => Promise<void>): Promise<void> {
 
 async function runVideoLoad(file: File): Promise<void> {
   if (videoPending || operationPending || terminal || !hostReady) {
+    videoFileInput.value = "";
     return;
   }
+  const input = videoInput;
   videoPending = true;
+  errorText.textContent = "";
+  videoMetadata.textContent = "";
+  videoStatus.dataset.videoState = "loading";
+  videoStatus.textContent = "Loading video";
   render();
+  let selected: SelectedFrame | null = null;
   try {
-    const loaded = await videoInput.loadFile(file);
-    if (videoInput.currentUrl !== null) {
-      videoPreview.src = videoInput.currentUrl;
+    const loaded = await input.loadFile(file);
+    if (terminal || input !== videoInput) {
+      return;
+    }
+    if (input.currentUrl !== null) {
+      videoPreview.src = input.currentUrl;
     }
 
-    let sessionId: string;
-    let revision: string;
-    if (currentSessionId === null) {
-      const result = await analysisClient.createSession();
-      sessionId = result.snapshot.sessionId;
-      revision = result.snapshot.sessionRevision;
-      syncSession(result.snapshot);
-    } else {
-      const expectedRevision = liveRevision() ?? currentRevision;
-      if (expectedRevision === null) {
-        throw new Error("The active session revision is unavailable");
-      }
-      const result = await analysisClient.replaceSession(currentSessionId, expectedRevision);
-      sessionId = result.snapshot.sessionId;
-      revision = result.snapshot.sessionRevision;
-      syncSession(result.snapshot);
+    const snapshot = await openVideoSession();
+    if (terminal || input !== videoInput) {
+      return;
     }
+    syncSession(snapshot);
+    const sessionId = snapshot.sessionId;
+    let revision = snapshot.sessionRevision;
     render();
 
     const declared = await analysisClient.declareSource(sessionId, revision, {
@@ -192,9 +193,8 @@ async function runVideoLoad(file: File): Promise<void> {
     syncSession(declared.snapshot);
     render();
     const sourceId = latestSourceId(declared.snapshot);
-    let selected: SelectedFrame | null = null;
 
-    const result = await videoInput.readFrames(sourceId, async (frame): Promise<"continue"> => {
+    const result = await input.readFrames(sourceId, async (frame): Promise<"continue"> => {
       if (frame.frame.frameId.sourceSequence === "1") {
         const declaredFrame = await analysisClient.declareFrame(sessionId, revision, {
           sourceId: frame.frame.frameId.sourceId,
@@ -205,7 +205,6 @@ async function runVideoLoad(file: File): Promise<void> {
         });
         revision = declaredFrame.snapshot.sessionRevision;
         syncSession(declaredFrame.snapshot);
-        render();
         selected = {
           sequence: frame.frame.frameId.sourceSequence,
           timestamp: frame.frame.timestampMicroseconds,
@@ -214,18 +213,59 @@ async function runVideoLoad(file: File): Promise<void> {
           byteStride: frame.byteStride,
           camera: frame.camera.status,
         };
+        render();
       }
       return "continue";
     });
-    videoStatus.dataset.videoState = "complete";
-    videoStatus.textContent = "Video loaded";
-    videoMetadata.textContent = metadataText(result.decodedFrames, selected);
+    if (terminal || input !== videoInput) {
+      return;
+    }
+    if (result.status === "incomplete") {
+      videoStatus.dataset.videoState = "incomplete";
+      videoStatus.textContent = `Video incomplete: reason=${result.reason} decoded=${result.decodedFrames}`;
+      videoMetadata.textContent = selected === null ? "" : selectedMetadataText(selected);
+      if (result.reason === "adapter-closed") {
+        videoPreview.removeAttribute("src");
+        videoPreview.load();
+      }
+    } else if (selected !== null) {
+      videoStatus.dataset.videoState = "complete";
+      videoStatus.textContent = "Video loaded";
+      videoMetadata.textContent = metadataText(result.decodedFrames, selected);
+    }
   } catch (error) {
+    if (terminal || input !== videoInput) {
+      return;
+    }
     videoStatus.dataset.videoState = "error";
     videoStatus.textContent = `Video input error: ${describeError(error)}`;
+    videoMetadata.textContent = selected === null ? "" : selectedMetadataText(selected);
   } finally {
     videoPending = false;
     render();
+  }
+}
+
+async function openVideoSession(): Promise<Snapshot> {
+  try {
+    const current = analysisClient.currentSession;
+    return current === null
+      ? (await analysisClient.createSession()).snapshot
+      : (await analysisClient.replaceSession(current.sessionId, current.sessionRevision)).snapshot;
+  } catch (error) {
+    if (
+      !(error instanceof OperationRejectedError)
+      || (error.code !== "no-session"
+        && error.code !== "session-mismatch"
+        && error.code !== "stale-revision"
+        && error.code !== "session-exists")
+    ) {
+      throw error;
+    }
+    const current = analysisClient.currentSession;
+    return current === null
+      ? (await analysisClient.createSession()).snapshot
+      : (await analysisClient.replaceSession(current.sessionId, current.sessionRevision)).snapshot;
   }
 }
 
@@ -246,11 +286,22 @@ function latestSourceId(snapshot: Snapshot): string {
   return latest;
 }
 
-function metadataText(decoded: number, selected: SelectedFrame | null): string {
-  if (selected === null) {
-    throw new Error("No decoded image was selected");
+function metadataText(decoded: number, selected: SelectedFrame): string {
+  return `decoded=${decoded} ${selectedMetadataText(selected)}`;
+}
+
+function selectedMetadataText(selected: SelectedFrame): string {
+  return `selected=${selected.sequence} ts=${selected.timestamp} size=${selected.width}x${selected.height} stride=${selected.byteStride} camera=${selected.camera}`;
+}
+
+function syncFromClient(): void {
+  const snapshot = analysisClient.currentSession;
+  if (snapshot === null) {
+    currentSessionId = null;
+    currentRevision = null;
+  } else {
+    syncSession(snapshot);
   }
-  return `decoded=${decoded} selected=${selected.sequence} ts=${selected.timestamp} size=${selected.width}x${selected.height} stride=${selected.byteStride} camera=${selected.camera}`;
 }
 
 function syncSession(snapshot: Snapshot): void {
@@ -268,6 +319,7 @@ function liveRevision(): string | null {
 
 function resetVideoUi(): void {
   videoInput.close();
+  videoInput = new VideoInput();
   videoPreview.removeAttribute("src");
   videoPreview.load();
   videoStatus.dataset.videoState = "idle";
@@ -277,6 +329,13 @@ function resetVideoUi(): void {
 
 function showTerminalError(state: string, message: string): void {
   videoInput.close();
+  videoPreview.removeAttribute("src");
+  videoPreview.load();
+  videoMetadata.textContent = "";
+  videoStatus.dataset.videoState = "closed";
+  videoStatus.textContent = "Video closed";
+  currentSessionId = null;
+  currentRevision = null;
   terminal = true;
   hostReady = false;
   notReadyErrorVisible = false;
@@ -292,6 +351,7 @@ function describeError(error: unknown): string {
 
 function render(): void {
   if (!terminal) {
+    syncFromClient();
     if (!hostReady) {
       status.dataset.state = "loading";
       status.textContent = "Loading";
@@ -314,6 +374,7 @@ function render(): void {
     || !hostReady
     || currentSessionId === null
     || currentRevision === null;
+  videoFileInput.disabled = terminal || operationPending || videoPending || !hostReady;
 }
 
 function requiredElement<ElementType extends HTMLElement>(id: string): ElementType {

@@ -220,7 +220,7 @@ test("argument checks and inactive reads fail before media side effects", async 
   assert.equal(video.captureCount, 0);
 });
 
-test("load validates size, duration, dimensions, and initial native cleanup", async () => {
+test("load validates size, media duration, dimensions, and initial native cleanup", async () => {
   const empty = new FakeVideo([validSpec()]);
   const emptySetup = makeAdapter(empty);
   assertInputError(await captureError(emptySetup.adapter.loadFile(makeFile("empty.mp4", new Uint8Array()))), "unsupported-media", 0);
@@ -237,15 +237,6 @@ test("load validates size, duration, dimensions, and initial native cleanup", as
   assertInputError(await captureError(oversizedSetup.adapter.loadFile(file)), "unsupported-media", 0);
   assert.equal(arrayReads, 0);
   assert.equal(oversizedSetup.created.length, 0);
-
-  for (const duration of [null, 0, -1, 1.5, Infinity]) {
-    const video = new FakeVideo([validSpec()], { metadataSpec: validSpec({ duration }) });
-    const setup = makeAdapter(video);
-    assertInputError(await captureError(setup.adapter.loadFile(makeFile())), "unsupported-media", 0);
-    assert.equal(video.nativeFrames[0].closeCount, 1);
-    assert.equal(video.releaseCount, 1);
-    assert.deepEqual(setup.revoked, ["blob:fake-1"]);
-  }
 
   for (const duration of [0, -1, NaN, Infinity]) {
     const video = new FakeVideo([validSpec()], { duration });
@@ -597,22 +588,297 @@ test("dimension mismatches, pixel lengths, and read-time caps reject with cleanu
   cappedSetup.adapter.close();
 });
 
-test("three non-advancing seek targets exhaust the stall guard", async () => {
+test("non-advancing scripted stream hits 32-frame stall guard with strictly increasing targets", async () => {
   const video = new FakeVideo([validSpec()], { duration: 1 });
   const { adapter } = makeAdapter(video);
   await adapter.loadFile(makeFile());
-  let consumed = 0;
-  const error = await captureError(adapter.readFrames("1", () => {
-    consumed += 1;
-    return "continue";
-  }));
-  assertInputError(error, "decode-failed", 4);
-  assert.equal(consumed, 4);
-  const targets = video.seekTargets.slice(2);
-  assert.equal(targets[0], 0.040001);
-  assert.equal(targets.slice(1).every((target) => target === targets[0]), true);
+  const handles = [];
+  const closes = [];
+  const sequences = [];
+  const originalClose = CanonicalPixelHandle.prototype.close;
+  CanonicalPixelHandle.prototype.close = function () {
+    closes.push(this);
+    return originalClose.call(this);
+  };
+  let error;
+  try {
+    error = await captureError(adapter.readFrames("1", (frame) => {
+      sequences.push(frame.frame.frameId.sourceSequence);
+      handles.push(frame.pixels);
+      return "continue";
+    }));
+  } finally {
+    CanonicalPixelHandle.prototype.close = originalClose;
+  }
+  assertInputError(error, "decode-failed", 32);
+  assert.equal(sequences.length, 32);
+  assert.equal(sequences[0], "1");
+  assert.equal(sequences.at(-1), "32");
+  assert.ok(handles.every((handle) => handle.closed));
+  assert.equal(closes.length, 33);
+  assert.ok(closes.every((handle) => handle.closed));
+  assert.equal(video.nativeFrames.length, 34);
   assert.ok(video.nativeFrames.every((frame) => frame.closeCount === 1));
+  assert.deepEqual(video.seekTargets.slice(0, 2), [0.000001, 0.000001]);
+  const readTargets = video.seekTargets.slice(1);
+  assert.ok(readTargets.every((target, index) => index === 0 || target > readTargets[index - 1]));
   adapter.close();
+});
+
+test("frame duration hints on the metadata frame never reject loadFile", async () => {
+  for (const duration of [null, 0, -1, 1.5, Infinity, NaN]) {
+    const video = new FakeVideo([validSpec()], {
+      metadataSpec: validSpec({ duration }),
+      duration: 0.04,
+    });
+    const { adapter, revoked } = makeAdapter(video);
+    const loaded = await adapter.loadFile(makeFile());
+    assert.equal(loaded.durationMicroseconds, "40000");
+    assert.deepEqual(
+      await adapter.readFrames("1", () => "continue"),
+      { status: "complete", decodedFrames: 1 },
+    );
+    assert.ok(video.nativeFrames.every((frame) => frame.closeCount === 1));
+    assert.deepEqual(revoked, []);
+    adapter.close();
+    assert.deepEqual(revoked, ["blob:fake-1"]);
+  }
+});
+
+test("readFrames tolerates null and zero duration hints on advancing time-seek frames", async () => {
+  const intervals = [
+    { startUs: 0, endUs: 40_000, duration: 0 },
+    { startUs: 40_000, endUs: 80_000, duration: null },
+    { startUs: 80_000, endUs: 121_000, duration: 40_000 },
+  ];
+  let currentTime = 0;
+  const nativeFrames = [];
+  const seekTargets = [];
+  const video = {
+    timeSeek: true,
+    readyState: 4,
+    duration: 0.121,
+    error: null,
+    get currentTime() { return currentTime; },
+    set currentTime(value) { currentTime = value; },
+    waitLoadedMetadata: () => Promise.resolve(),
+    waitLoadedData: () => Promise.resolve(),
+    seek: (target) => {
+      seekTargets.push(target);
+      currentTime = target;
+      return Promise.resolve();
+    },
+    captureFrame: () => {
+      const targetUs = Math.round(currentTime * 1_000_000);
+      const interval = [...intervals].reverse().find((item) => targetUs >= item.startUs) ?? intervals[0];
+      const frame = new FakeNativeFrame({
+        timestamp: interval.startUs,
+        duration: interval.duration,
+        width: 2,
+        height: 1,
+      });
+      nativeFrames.push(frame);
+      return frame;
+    },
+    release() {},
+  };
+  const { adapter } = makeAdapter(video);
+  await adapter.loadFile(makeFile());
+  const timestamps = [];
+  const sequences = [];
+  const handles = [];
+  const drain = await adapter.readFrames("1", (frame) => {
+    timestamps.push(frame.frame.timestampMicroseconds);
+    sequences.push(frame.frame.frameId.sourceSequence);
+    handles.push(frame.pixels);
+    return "continue";
+  });
+  assert.deepEqual(drain, { status: "complete", decodedFrames: 3 });
+  assert.deepEqual(timestamps, ["0", "40000", "80000"]);
+  assert.deepEqual(sequences, ["1", "2", "3"]);
+  assert.ok(nativeFrames.length > 3);
+  assert.ok(nativeFrames.slice(1).some((frame) => frame.extractCount === 0));
+  assert.ok(nativeFrames.every((frame) => frame.closeCount === 1));
+  assert.ok(handles.every((handle) => handle.closed));
+  assert.deepEqual(seekTargets.slice(0, 2), [INITIAL_SEEK, INITIAL_SEEK]);
+  const readTargets = seekTargets.slice(2);
+  assert.ok(readTargets.every((target, index) => index === 0 || target > readTargets[index - 1]));
+  adapter.close();
+});
+
+test("time-seek drain handles a negative first timestamp and null durations", async () => {
+  const intervals = [
+    { startUs: -100, endUs: 40_000, duration: null },
+    { startUs: 40_000, endUs: 80_000, duration: null },
+  ];
+  let currentTime = 0;
+  const nativeFrames = [];
+  const seekTargets = [];
+  const video = {
+    timeSeek: true,
+    readyState: 4,
+    duration: 0.08,
+    error: null,
+    get currentTime() { return currentTime; },
+    set currentTime(value) { currentTime = value; },
+    waitLoadedMetadata: () => Promise.resolve(),
+    waitLoadedData: () => Promise.resolve(),
+    seek: (target) => {
+      seekTargets.push(target);
+      currentTime = target;
+      return Promise.resolve();
+    },
+    captureFrame: () => {
+      const targetUs = Math.round(currentTime * 1_000_000);
+      const interval = [...intervals].reverse().find((item) => targetUs >= item.startUs) ?? intervals[0];
+      const frame = new FakeNativeFrame({
+        timestamp: interval.startUs,
+        duration: interval.duration,
+        width: 2,
+        height: 1,
+      });
+      nativeFrames.push(frame);
+      return frame;
+    },
+    release() {},
+  };
+  const { adapter } = makeAdapter(video);
+  const loaded = await adapter.loadFile(makeFile());
+  assert.equal(loaded.durationMicroseconds, "80000");
+  const timestamps = [];
+  const sequences = [];
+  const drain = await adapter.readFrames("1", (frame) => {
+    timestamps.push(frame.frame.timestampMicroseconds);
+    sequences.push(frame.frame.frameId.sourceSequence);
+    return "continue";
+  });
+  assert.deepEqual(drain, { status: "complete", decodedFrames: 2 });
+  assert.deepEqual(timestamps, ["-100", "40000"]);
+  assert.deepEqual(sequences, ["1", "2"]);
+  assert.ok(nativeFrames.every((frame) => frame.closeCount === 1));
+  assert.deepEqual(seekTargets.slice(0, 2), [INITIAL_SEEK, INITIAL_SEEK]);
+  const readTargets = seekTargets.slice(2);
+  assert.ok(readTargets.every((target, index) => index === 0 || target > readTargets[index - 1]));
+  adapter.close();
+});
+
+test("single-use readFrames rejects repeat drains and resets on loadFile", async () => {
+  const specs = [
+    validSpec(),
+    validSpec({ timestamp: 40_000 }),
+    validSpec({ timestamp: 90_000 }),
+    validSpec({ timestamp: 123_456 }),
+  ];
+  const first = new FakeVideo(specs, { duration: 0.163456 });
+  const second = new FakeVideo(specs, { duration: 0.163456 });
+  const failed = new FakeVideo([validSpec(), validSpec({ timestamp: 40_000 })], {
+    metadataSpec: validSpec(),
+    duration: 1,
+    failCaptureAt: 2,
+  });
+  const afterFail = new FakeVideo([validSpec()], { duration: 0.04 });
+  const { adapter } = makeAdapter([first, second, failed, afterFail]);
+  let repeatCalls = 0;
+  const repeatConsume = () => {
+    repeatCalls += 1;
+    return "continue";
+  };
+
+  await adapter.loadFile(makeFile("one.mp4"));
+  const firstSequences = [];
+  const firstResult = await adapter.readFrames("1", (frame) => {
+    firstSequences.push(frame.frame.frameId.sourceSequence);
+    return firstSequences.length === 2 ? "stop" : "continue";
+  });
+  assert.deepEqual(firstResult, { status: "incomplete", decodedFrames: 2, reason: "consumer-stop" });
+  assert.deepEqual(firstSequences, ["1", "2"]);
+  const capturesBeforeRepeat = first.captureCount;
+  const seeksBeforeRepeat = first.seekTargets.length;
+  assertInputError(await captureError(adapter.readFrames("1", repeatConsume)), "already-read", 0);
+  assertInputError(await captureError(adapter.readFrames("2", repeatConsume)), "already-read", 0);
+  assert.equal(repeatCalls, 0);
+  assert.equal(first.captureCount, capturesBeforeRepeat);
+  assert.equal(first.seekTargets.length, seeksBeforeRepeat);
+
+  await adapter.loadFile(makeFile("two.mp4"));
+  const secondSequences = [];
+  const secondResult = await adapter.readFrames("2", (frame) => {
+    secondSequences.push(frame.frame.frameId.sourceSequence);
+    return "continue";
+  });
+  assert.deepEqual(secondResult, { status: "complete", decodedFrames: 4 });
+  assert.deepEqual(secondSequences, ["1", "2", "3", "4"]);
+  assertInputError(await captureError(adapter.readFrames("2", repeatConsume)), "already-read", 0);
+
+  await adapter.loadFile(makeFile("three.mp4"));
+  assertInputError(await captureError(adapter.readFrames("3", () => "continue")), "decode-failed", 1);
+  assertInputError(await captureError(adapter.readFrames("3", repeatConsume)), "already-read", 0);
+
+  await adapter.loadFile(makeFile("four.mp4"));
+  const finalSequences = [];
+  assert.deepEqual(
+    await adapter.readFrames("4", (frame) => {
+      finalSequences.push(frame.frame.frameId.sourceSequence);
+      return "continue";
+    }),
+    { status: "complete", decodedFrames: 1 },
+  );
+  assert.deepEqual(finalSequences, ["1"]);
+  assert.equal(repeatCalls, 0);
+  adapter.close();
+});
+
+test("media duration rounds to the nearest microsecond with ties toward positive infinity", async () => {
+  for (const [duration, expected] of [[0.0000014, "1"], [0.0000015, "2"]]) {
+    const video = new FakeVideo([validSpec()], { duration });
+    const { adapter } = makeAdapter(video);
+    const loaded = await adapter.loadFile(makeFile());
+    assert.equal(loaded.durationMicroseconds, expected);
+    adapter.close();
+  }
+});
+
+test("synchronous seek currentTime setter failure produces no unhandled rejection", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => {
+    unhandled.push(String(reason?.message ?? reason));
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const hadDocument = Object.hasOwn(globalThis, "document");
+  const originalDocument = globalThis.document;
+  const fakeElement = {
+    muted: false,
+    playsInline: false,
+    preload: "",
+    src: "",
+    readyState: 4,
+    error: null,
+    listeners: new Map(),
+    addEventListener(type, listener) { this.listeners.set(type, listener); },
+    removeEventListener(type) { this.listeners.delete(type); },
+    pause() {},
+    removeAttribute() {},
+    load() {},
+  };
+  Object.defineProperty(fakeElement, "currentTime", {
+    get() { return 0; },
+    set() { throw new Error("synthetic setter failure"); },
+    configurable: true,
+  });
+  globalThis.document = { createElement: () => fakeElement };
+  try {
+    const adapter = new VideoInput({ timeoutMs: 1000 });
+    const error = await captureError(adapter.loadFile(makeFile()));
+    adapter.close();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assertInputError(error, "unsupported-media", 0);
+    assert.deepEqual(unhandled, []);
+    assert.equal(adapter.currentUrl, null);
+  } finally {
+    if (hadDocument) globalThis.document = originalDocument;
+    else delete globalThis.document;
+    process.removeListener("unhandledRejection", onUnhandled);
+  }
 });
 
 test("busy and closed errors are explicit and close wakes a pending load", async () => {
