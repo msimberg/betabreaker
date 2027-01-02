@@ -344,7 +344,7 @@ test("complete drains emit canonical pixels, ordering, timestamps, and exact cle
   const result = await adapter.readFrames("7", (frame) => {
     const native = video.nativeFrames.at(-1);
     nativeCloseCounts.push(native.closeCount);
-    assert.equal(frame.pixelFormat, "rgba8");
+    assert.equal(frame["pixelFormat"], "rgba8");
     assert.equal(frame.rowOrder, "top-to-bottom");
     assert.equal(frame.byteStride, frame.frame.width * 4);
     assert.deepEqual(frame.displayDimensions, { width: frame.frame.width, height: frame.frame.height });
