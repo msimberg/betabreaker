@@ -240,16 +240,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function containsUnpairedSurrogate(value: unknown): boolean {
-  if (typeof value === "string") {
-    return !isWellFormedUnicode(value);
-  }
-  if (Array.isArray(value)) {
-    return value.some(containsUnpairedSurrogate);
-  }
-  if (isRecord(value)) {
-    for (const [key, item] of Object.entries(value)) {
-      if (!isWellFormedUnicode(key) || containsUnpairedSurrogate(item)) {
-        return true;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === undefined) continue;
+    if (typeof current === "string") {
+      if (!isWellFormedUnicode(current)) return true;
+      continue;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item);
+    } else if (isRecord(current)) {
+      for (const [key, item] of Object.entries(current)) {
+        stack.push(key, item);
       }
     }
   }

@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  MAX_MANIFEST_BYTES,
   loadRgbaBytes,
   parseFixtureManifest,
   replayPlanningFixture,
@@ -279,6 +280,30 @@ test("manifest negative and integer-float vectors preserve cross-language codes"
     parseFixtureManifest(replaceName(`"${unicodeEscape("d800")}":"plan-a"`)),
     { ok: false, code: "invalid-json" },
   );
+});
+
+test("deeply nested JSON uses iterative surrogate traversal", () => {
+  const depth = 30000;
+  const deepJson = "[".repeat(depth) + "0" + "]".repeat(depth);
+  assert.ok(deepJson.length < MAX_MANIFEST_BYTES);
+  let result;
+  assert.doesNotThrow(() => {
+    result = parseFixtureManifest(deepJson);
+  });
+  assert.ok(result !== null && typeof result === "object");
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "invalid-format");
+
+  const loneHighEscape = "\\" + "ud800";
+  const deepBad = "[".repeat(depth) + "\"" + loneHighEscape + "\"" + "]".repeat(depth);
+  assert.ok(deepBad.length < MAX_MANIFEST_BYTES);
+  let badResult;
+  assert.doesNotThrow(() => {
+    badResult = parseFixtureManifest(deepBad);
+  });
+  assert.ok(badResult !== null && typeof badResult === "object");
+  assert.equal(badResult.ok, false);
+  assert.equal(badResult.code, "invalid-json");
 });
 
 test("raw negative-zero JSON tokens follow manifest field rules", () => {
