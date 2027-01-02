@@ -8,7 +8,7 @@ if (!executablePath) {
 export default defineConfig({
   testDir: "./tests/browser/preview",
   fullyParallel: false,
-  workers: 1,
+  workers: 2,
   reporter: "list",
   outputDir: "build/test-results/preview",
   use: {
