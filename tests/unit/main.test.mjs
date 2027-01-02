@@ -7,6 +7,7 @@ function element() {
   const listeners = new Map();
   return {
     dataset: {},
+    files: null,
     disabled: false,
     textContent: "",
     addEventListener(type, listener) {
@@ -15,12 +16,14 @@ function element() {
     dispatch(type) {
       listeners.get(type)?.({ type });
     },
+    removeAttribute() {},
+    load() {},
   };
 }
 
 async function loadHost() {
   const elements = Object.fromEntries(
-    ["status", "session", "error", "create", "dispose"].map((id) => [id, element()]),
+    ["status", "session", "error", "create", "dispose", "video-file", "video-preview", "video-status", "video-metadata"].map((id) => [id, element()]),
   );
   const workers = [];
   const eventListeners = new Map();
