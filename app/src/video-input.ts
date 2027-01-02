@@ -21,6 +21,7 @@ type RotationDegrees = 0 | 90 | 180 | 270;
 type Dimensions = { width: number; height: number };
 type WaitPhase = "metadata" | "load" | "read";
 
+/** Identifies media, timestamp, pixel-lifetime, close, and concurrency failures. */
 export type VideoInputErrorCode =
   | "unsupported-media"
   | "decode-failed"
@@ -29,7 +30,11 @@ export type VideoInputErrorCode =
   | "closed"
   | "busy";
 
-/** Configures wait limits, input limits, and replaceable browser facilities. */
+/**
+ * Configures wait time in milliseconds, input size in bytes, and maximum dimension
+ * in pixels. Defaults are 10,000 ms, 268,435,456 bytes, and 8,192 pixels per dimension.
+ * Browser facilities are replaceable.
+ */
 export type VideoInputOptions = {
   timeoutMs?: number;
   maxInputBytes?: number;
@@ -44,7 +49,10 @@ export type VideoInputEnv = {
   openVideo(url: string): MediaVideo;
 };
 
-/** Describes the media operations used by the decoder and its test doubles. */
+/**
+ * Describes media operations for the decoder and test doubles. Time values and
+ * seek targets are seconds. Media waits reject on errors or timeouts.
+ */
 export type MediaVideo = {
   readonly readyState: number;
   readonly duration: number;
@@ -57,7 +65,11 @@ export type MediaVideo = {
   release(): void;
 };
 
-/** Describes one native frame. Timestamps and durations use integer microseconds. */
+/**
+ * Describes one native frame. Timestamps are safe integers within signed-i64 microseconds.
+ * Durations are positive safe integers in microseconds or null. Dimensions are pixels.
+ * `extractPixels` returns display-sized RGBA bytes. `close` releases the frame.
+ */
 export type NativeVideoFrame = {
   readonly timestamp: number;
   readonly duration: number | null;
@@ -73,7 +85,9 @@ export type NativeVideoFrame = {
 /**
  * Contains one display-oriented, tightly packed RGBA8 image in top-to-bottom rows.
  * `byteStride` is bytes per row, alpha is 255, and camera metadata is explicitly
- * unavailable. The pixel handle owns its buffer until the consumer or adapter closes it.
+ * unavailable. Source dimensions are coded and unrotated. Display dimensions
+ * equal the domain frame dimensions. The pixel handle owns its buffer until
+ * the consumer or adapter closes it.
  */
 export type CanonicalFrame = {
   frame: Frame;
@@ -91,7 +105,10 @@ export type CanonicalFrame = {
   pixels: CanonicalPixelHandle;
 };
 
-/** Describes loaded media. Duration is a canonical positive microsecond decimal. */
+/**
+ * Describes loaded media. Duration is a canonical positive microsecond decimal.
+ * Source dimensions are coded. Display dimensions include native rotation.
+ */
 export type LoadedLocalVideo = {
   kind: "recorded-video";
   name: string;
@@ -115,7 +132,8 @@ export type VideoDrainResult =
 
 /**
  * Reports a media, concurrency, or pixel-lifetime failure.
- * `decodedFrames` uses the same successfully-consumed count as `VideoDrainResult`.
+ * `decodedFrames` counts resolved consumer calls for the failing drain. Load
+ * failures, pixel-handle reads, concurrency rejections, and closed calls use zero.
  */
 export class VideoInputError extends Error {
   readonly code: VideoInputErrorCode;
@@ -129,7 +147,10 @@ export class VideoInputError extends Error {
   }
 }
 
-/** Owns one canonical pixel buffer and returns independent copies to readers. */
+/**
+ * Owns one canonical pixel buffer and returns independent copies to readers.
+ * The constructor takes ownership of the supplied buffer without copying it.
+ */
 export class CanonicalPixelHandle {
   private buffer: Uint8Array | null;
 
@@ -208,9 +229,10 @@ export class VideoInput {
 
   /**
    * Loads a `File` through a local object URL and returns its display metadata.
-   * A successful call replaces the prior video and revokes its URL. Failure keeps
-   * the prior video active, cleans the new URL and media element, and rejects with
-   * `VideoInputError`. Invalid argument types throw `TypeError` before media work.
+   * A successful call replaces the prior video and revokes its URL. A media
+   * failure leaves the prior video unchanged, cleans the new URL and media element,
+   * and rejects with `VideoInputError`. `close()` during the call rejects `closed`
+   * after cleanup. Invalid argument types throw `TypeError` before media work.
    */
   async loadFile(file: File): Promise<LoadedLocalVideo> {
     if (typeof File === "undefined" || !(file instanceof File)) {
@@ -408,8 +430,8 @@ export class VideoInput {
 
   /**
    * Closes the adapter, wakes pending waits, releases active media, and revokes its
-   * URL once. An active drain returns `adapter-closed` after its current consumer
-   * settles. Repeated calls have no effect.
+   * URL once. A drain returns `adapter-closed` when close is observed before
+   * another failure. Repeated calls have no effect.
    */
   close(): void {
     if (this.closed) {
